@@ -35,6 +35,12 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/install"
           cmake --build build-consumer
           ./build-consumer/base64_avx2_consumer
+      - name: Build and run professional use-case example
+        run: |
+          cmake -S examples/use-cases -B build-use-cases -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/install"
+          cmake --build build-use-cases
+          ./build-use-cases/base64_avx2_use_cases
       - name: Verify FetchContent example (local source override)
         run: |
           cmake -S examples/fetchcontent-consumer -B build-fetchcontent -G Ninja \
@@ -93,6 +99,12 @@ jobs:
             -DCMAKE_PREFIX_PATH="$env:GITHUB_WORKSPACE/install"
           cmake --build build-consumer --config Release
           & ".\build-consumer\Release\base64_avx2_consumer.exe"
+      - name: Build and run professional use-case example
+        run: |
+          cmake -S examples/use-cases -B build-use-cases -A x64 `
+            -DCMAKE_PREFIX_PATH="$env:GITHUB_WORKSPACE/install"
+          cmake --build build-use-cases --config Release
+          & ".\build-use-cases\Release\base64_avx2_use_cases.exe"
 
   linux-xmake:
     name: Linux / GCC / xmake

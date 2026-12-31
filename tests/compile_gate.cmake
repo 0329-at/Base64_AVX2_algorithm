@@ -17,7 +17,10 @@ file(MAKE_DIRECTORY "${work}")
 if(COMPILER_ID STREQUAL "MSVC" OR FRONTEND STREQUAL "MSVC")
     set(command "${COMPILER}" /nologo /std:c++20 "/I${INCLUDE_DIR}" /c "${SOURCE}" "/Fo${work}/noavx2.obj")
 else()
-    set(command "${COMPILER}" -std=c++20 "-I${INCLUDE_DIR}" -c "${SOURCE}" -o "${work}/noavx2.o")
+    # Some distros (for example Ubuntu GCC 15) default to a target that
+    # already defines __AVX2__. Explicitly disable it for the gate so the
+    # negative test does not depend on the compiler's default baseline.
+    set(command "${COMPILER}" -std=c++20 -mno-avx2 "-I${INCLUDE_DIR}" -c "${SOURCE}" -o "${work}/noavx2.o")
 endif()
 
 execute_process(
