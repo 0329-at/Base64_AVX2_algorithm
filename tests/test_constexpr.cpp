@@ -93,6 +93,25 @@ static_assert(equals_bytes(ct_decode("----", kUrlSafeRequired),
                            std::string_view(kRawBytes.data(), kRawBytes.size())));
 static_assert(ct_decode("").size == 0);
 
+// Unified constexpr/runtime string-returning API.
+static_assert(base64_avx2::encode("hello").size() == 8);
+static_assert(base64_avx2::encode("hello")[0] == 'a' && base64_avx2::encode("hello")[7] == '=');
+static_assert(base64_avx2::decode("aGVsbG8=").size() == 5);
+static_assert(base64_avx2::decode("aGVsbG8=")[0] == 'h' && base64_avx2::decode("aGVsbG8=")[4] == 'o');
+static_assert(base64_avx2::encode("A", {base64_avx2::Alphabet::Standard, false}).size() == 2);
+static_assert(base64_avx2::decode("aGVsbG8", kOmitted).size() == 5);
+static_assert(base64_avx2::decode("----", kUrlSafeRequired).size() == 3);
+static_assert(base64_avx2::encode("").empty());
+static_assert(base64_avx2::decode("").empty());
+
+constexpr auto kRuntimeParityEncoded = [] {
+    const std::string encoded = base64_avx2::encode("hello");
+    std::array<char, 8> out{};
+    for (std::size_t i = 0; i < encoded.size() && i < out.size(); ++i) out[i] = encoded[i];
+    return out;
+}();
+static_assert(kRuntimeParityEncoded[0] == 'a' && kRuntimeParityEncoded[7] == '=');
+
 // Padding policies and canonical trailing bits in constant expressions.
 static_assert(base64_avx2::validate(""));
 static_assert(base64_avx2::validate("AAAA", kRequired));
@@ -129,6 +148,8 @@ static_assert(base64_avx2::validate("", {base64_avx2::Alphabet::Standard,
 TEST(ConstexprApi, CompileTimeValuesMatchRuntimeEntryPoints) {
     EXPECT_EQ(std::string(kHelloEncoded.data.data(), kHelloEncoded.size),
               base64_avx2::encode("hello"));
+    EXPECT_EQ(base64_avx2::encode("hello"), std::string("aGVsbG8="));
+    EXPECT_EQ(base64_avx2::decode("aGVsbG8="), std::string("hello"));
     EXPECT_EQ(std::string(kHelloDecoded.data.data(), kHelloDecoded.size),
               base64_avx2::decode("aGVsbG8="));
     EXPECT_TRUE(base64_avx2::validate("aGVsbG8="));

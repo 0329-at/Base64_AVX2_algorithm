@@ -89,9 +89,6 @@ private:
     std::size_t index_;
 };
 
-/// Encode arbitrary bytes. Never fails for valid options; throws std::bad_alloc only.
-BASE64_AVX2_API std::string encode(std::string_view input, EncodeOptions options = {});
-
 /// Number of output characters for an input of input_size bytes.
 [[nodiscard]] inline constexpr std::size_t encoded_size(std::size_t input_size,
                                                          bool padded = true) noexcept {
@@ -109,6 +106,8 @@ BASE64_AVX2_API std::string encode(std::string_view input, EncodeOptions options
 
 namespace detail {
 
+BASE64_AVX2_API std::string encode_runtime(std::string_view input, EncodeOptions options);
+BASE64_AVX2_API std::string decode_runtime(std::string_view input, DecodeOptions options);
 BASE64_AVX2_API std::size_t encode_into_runtime(std::span<char> output, std::string_view input,
                                                 EncodeOptions options);
 BASE64_AVX2_API std::size_t decode_into_runtime(std::span<char> output, std::string_view input,
@@ -319,7 +318,43 @@ struct ConstexprCheck {
     return plan.output_size;
 }
 
+[[nodiscard]] constexpr std::string constexpr_encode_string(std::string_view input,
+                                                           const EncodeOptions& options) {
+    const std::size_t required = encoded_size(input.size(), options.padded);
+    std::string output(required, '\0');
+    if (required != 0) {
+        const std::span<char> buffer(output.data(), output.size());
+        const std::size_t written = constexpr_encode_into(buffer, input, options);
+        if (written != required) {
+            throw Error(ErrorCode::InvalidLength, npos, "base64: unexpected encode size");
+        }
+    }
+    return output;
+}
+
+[[nodiscard]] constexpr std::string constexpr_decode_string(std::string_view input,
+                                                           const DecodeOptions& options) {
+    const ConstexprDecodePlan plan = constexpr_make_decode_plan(input, options.padding);
+    if (plan.error != ErrorCode::Ok) {
+        throw Error(plan.error, plan.error_index, "base64: invalid input");
+    }
+    std::string output(plan.output_size, '\0');
+    const std::span<char> buffer(output.data(), output.size());
+    const std::size_t written = constexpr_decode_into(buffer, input, options);
+    if (written != plan.output_size) {
+        throw Error(ErrorCode::InvalidLength, npos, "base64: unexpected decode size");
+    }
+    return output;
+}
+
 } // namespace detail
+
+/// Encode arbitrary bytes. Never fails for valid options; throws std::bad_alloc only.
+/// Also usable in constant expressions under C++20 constexpr std::string support.
+constexpr std::string encode(std::string_view input, EncodeOptions options = {}) {
+    if (std::is_constant_evaluated()) return detail::constexpr_encode_string(input, options);
+    return detail::encode_runtime(input, options);
+}
 
 /// Encode into a caller-provided buffer. Returns the number of characters written.
 /// Throws Error(OutputTooSmall) if output.size() < encoded_size(input.size(), options.padded).
@@ -331,7 +366,11 @@ constexpr std::size_t encode_into(std::span<char> output, std::string_view input
 }
 
 /// Decode and validate Base64. Throws Error on malformed input.
-BASE64_AVX2_API std::string decode(std::string_view input, DecodeOptions options = {});
+/// Also usable in constant expressions under C++20 constexpr std::string support.
+constexpr std::string decode(std::string_view input, DecodeOptions options = {}) {
+    if (std::is_constant_evaluated()) return detail::constexpr_decode_string(input, options);
+    return detail::decode_runtime(input, options);
+}
 
 
 /// Decode into a caller-provided buffer. Returns the number of bytes written.

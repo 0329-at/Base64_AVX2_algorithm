@@ -145,23 +145,24 @@ try {
 
 `validate()` 不抛异常且与 `decode()` 一致；`Error` 继承自 `std::invalid_argument`，携带精确错误码与字节位置。
 
-### 编译期计算
-`encode_into()`、`decode_into()` 与 `validate()` 可在常量表达式中求值；运行时调用仍使用 AVX2 库。返回字符串的 `encode()` 与 `decode()` 仅在运行时可用。传入 `std::array`（或其他 span）缓冲区，即可在编译期解码或编码常量数据：
+### 编译期与运行时
+同一组 API 可同时用于常量表达式与运行时：`encode()`、`decode()`、`encode_into()`、`decode_into()` 与 `validate()` 均为 `constexpr`，运行时调用 AVX2 库，编译期求值使用可移植标量路径与 C++20 constexpr 支持。字符串返回接口可直接用于常量表达式；若要在编译期保存结果，可使用不分配内存的固定缓冲区接口（运行时同样适用）：
 
 ```cpp
 #include <array>
 #include <utility>
 #include <base64_avx2.hpp>
 
+static_assert(base64_avx2::encode("hello").size() == 8);
+static_assert(base64_avx2::decode("aGVsbG8=")[4] == 'o');
+static_assert(base64_avx2::validate("aGVsbG8="));
+
 constexpr auto kHello = [] {
     std::array<char, base64_avx2::decoded_size_max(8)> bytes{};
     const auto n = base64_avx2::decode_into(bytes, "aGVsbG8=");
     return std::pair{bytes, n};
 }();
-
-static_assert(kHello.second == 5);
-static_assert(kHello.first[0] == 'h' && kHello.first[4] == 'o');
-static_assert(base64_avx2::validate("aGVsbG8="));
+static_assert(kHello.second == 5 && kHello.first[0] == 'h');
 ```
 
 ## API 概览

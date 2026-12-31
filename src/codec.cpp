@@ -74,34 +74,34 @@ Error::Error(ErrorCode code, std::size_t index, std::string message)
 
 Error::~Error() noexcept = default;
 
-std::string encode(std::string_view input, EncodeOptions options) {
+namespace detail {
+
+std::string encode_runtime(std::string_view input, EncodeOptions options) {
     const std::size_t size = encoded_size(input.size(), options.padded);
     std::string output(size, '\0');
     if (size == 0) return output;
-    detail::encode_avx2(std::span<char>(output.data(), output.size()), input, options);
+    encode_avx2(std::span<char>(output.data(), output.size()), input, options);
     return output;
 }
 
-std::string decode(std::string_view input, DecodeOptions options) {
+std::string decode_runtime(std::string_view input, DecodeOptions options) {
     if (input.empty()) return {};
 
-    const detail::DecodePlan plan = detail::make_decode_plan(input, options.padding);
+    const DecodePlan plan = make_decode_plan(input, options.padding);
     if (!plan.ok()) {
-        detail::DecodeResult result{};
+        DecodeResult result{};
         result.error = plan.error;
         result.error_index = plan.error_index;
         throw_decode_error(result, input, options, 0);
     }
 
     std::string output(plan.output_size, '\0');
-    const detail::DecodeResult result =
-        detail::decode_avx2_with_plan(output.data(), output.size(), input, options, plan);
+    const DecodeResult result =
+        decode_avx2_with_plan(output.data(), output.size(), input, options, plan);
     if (!result.ok()) throw_decode_error(result, input, options, output.size());
     output.resize(result.written);
     return output;
 }
-
-namespace detail {
 
 std::size_t encode_into_runtime(std::span<char> output, std::string_view input,
                                 EncodeOptions options) {
