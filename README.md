@@ -1,314 +1,274 @@
 # base64-avx2
 
-A header-only Base64 codec accelerated with AVX2 intrinsics.
+[![CI](https://github.com/0329-at/Base64_AVX2_algorithm/actions/workflows/ci.yml/badge.svg)](https://github.com/0329-at/Base64_AVX2_algorithm/actions/workflows/ci.yml)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
-- **Header-only** — drop `src/Base64_algorithm.hpp` into your project and go. Zero integration cost.
-- **Fast** — ~3.7 GiB/s encode, ~5.0 GiB/s decode on a single core (Ryzen 9 7950X, 1 MiB random data, hot cache).
-- **Zero dependencies** — only the C++20 standard library.
-- **Two alphabets** — standard Base64 (`+` `/`) and URL-safe Base64 (`-` `_`), selectable at runtime.
-- **Simple API** — one `Base64` class; `encode` never fails, `decode` throws on invalid input.
-- **Well-tested** — 100+ GoogleTest cases, including cross-validation against a scalar reference and mutation tests.
+**English** | [简体中文](README.zh-CN.md)
 
----
+`base64-avx2` 2.0 is a strict, high-performance Base64 codec for C++20, built for x86-64 AVX2 from the ground up. AVX2 is enforced at compile time and the application guarantees an AVX2-capable CPU and OS. There is **no runtime CPU detection and no scalar fallback**.
 
-## Table of Contents
+## Design positioning
 
-- [Quick Start](#quick-start)
-- [API](#api)
-- [URL-safe Mode](#url-safe-mode)
-- [Error Handling](#error-handling)
-- [Building and Testing](#building-and-testing)
-- [Design Notes](#design-notes)
-- [Requirements](#requirements)
-- [FAQ](#faq)
-- [License](#license)
+| Dimension | Position |
+|---|---|
+| Semantics | Strict RFC 4648: Standard and URL-safe alphabets, padded or unpadded encoding, explicit decode padding policies, canonical trailing-bit validation, precise error codes and byte offsets. Whitespace and non-alphabet characters are rejected. |
+| Performance | Compile-time AVX2-only codec. The encoder uses overlap loads, multiply/shift reshuffling, four-block unrolling and a 12-byte SIMD tail. The decoder fuses validation and 6-bit mapping with a hash lookup, unrolls 128-character blocks and uses exact-tail-safe stores. |
+| API | Small stateless free-function API in namespace `base64_avx2`: string-returning and caller-buffer entry points, `validate()` without exceptions, zero runtime dependencies. |
+| Target users | C++20 services and tools that need fast strict Base64 on AVX2 hosts and can guarantee the CPU/OS at deployment time. |
+| Not intended for | Non-AVX2 CPUs (use another build or decode before calling), forgiving WHATWG/MIME decoding with whitespace, streaming, alphabet auto-detection, AVX-512 paths, C ABI, or OSI open-source licensing. |
 
----
+## Requirements
 
-## Quick Start
+| Item | Requirement |
+|---|---|
+| CPU / OS | x86-64 with AVX2 (Haswell 2013+ / Excavator 2015+) and YMM state enabled by the OS or VM. |
+| Compiler | C++20. Locally verified with GCC 16.2; the CI matrix covers GCC (Linux), Clang (Linux), AppleClang (macOS x86-64) and MSVC (Windows). |
+| Build | CMake 3.20+. A companion `xmake.lua` supports GCC, Clang and MinGW; MSVC users should use CMake. |
+| Runtime | No runtime CPU check and no fallback. On a CPU without AVX2 the process faults with an illegal instruction. `-march=native` is not used and should not be added. |
+| MSVC note | Microsoft documents that `/arch:AVX2` may also enable certain related non-vector instructions such as BMI. |
 
-Copy `src/Base64_algorithm.hpp` into your project, then:
+> **Why AVX2-only?** It removes runtime dispatch, fallback code and their maintenance/performance costs. This is a deliberate product requirement: only enable AVX2 when you know the execution target supports it.
 
-```cpp
-#include "Base64_algorithm.hpp"
-#include <iostream>
+## Integration
 
-int main() {
-    base64_avx2::Base64 b64;
+Every CMake method exposes the same target, `base64_avx2::base64_avx2`. It carries the include path and the C++20 requirement, and applies `-mavx2` (GCC/Clang) or `/arch:AVX2` (MSVC) only to the library target. Your own targets do not need AVX2 flags.
 
-    // Encode arbitrary bytes
-    std::string encoded = b64.encode("hello, world!");
-    std::cout << encoded << "\n";        // aGVsbG8sIHdvcmxkIQ==
+| Scenario | Recommended method |
+|---|---|
+| Source vendored in your repository, or offline builds | `add_subdirectory` (section 1) |
+| CMake should download and build it automatically | `FetchContent` (section 2) |
+| One prebuilt copy shared by several projects | Install + `find_package` (section 3) |
+| No CMake (GCC / Clang / MinGW) | Manual compilation (section 4) or xmake (section 5) |
 
-    // Decode (throws on invalid input)
-    std::string decoded = b64.decode(encoded);
-    std::cout << decoded << "\n";        // hello, world!
-}
+### 1. CMake add_subdirectory (vendored / offline)
+
+Place this repository under `third_party/base64-avx2`, then add:
+
+```cmake
+add_subdirectory(third_party/base64-avx2)
+target_link_libraries(my_app PRIVATE base64_avx2::base64_avx2)
 ```
 
-Compile with AVX2 enabled:
+As a subproject, tests are OFF by default. No include directories or AVX2 flags are needed on `my_app`.
+
+### 2. CMake FetchContent (automatic download)
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+    base64_avx2
+    GIT_REPOSITORY https://github.com/0329-at/Base64_AVX2_algorithm.git
+    GIT_TAG main # pin a release tag or commit for reproducible builds
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(base64_avx2)
+
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE base64_avx2::base64_avx2)
+```
+
+Complete runnable example: [`examples/fetchcontent-consumer`](examples/fetchcontent-consumer). To use a local checkout offline instead, pass `-DFETCHCONTENT_SOURCE_DIR_BASE64_AVX2=/path/to/checkout`, or use `add_subdirectory`.
+
+### 3. Installed package (find_package)
+
+Build and install a lean library (tests disabled):
 
 ```bash
-g++ -std=c++20 -O3 -mavx2 demo.cpp -o demo
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DBASE64_AVX2_BUILD_TESTS=OFF
+cmake --build build
+cmake --install build --prefix /desired/prefix
 ```
 
-MSVC: `/std:c++20 /O2 /arch:AVX2`
+Omit `-G Ninja` if Ninja is not installed. On Windows with Visual Studio, configure with `-A x64` instead of `-G Ninja` and add `--config Release` to the build and install commands.
 
----
+Consume the installed package:
 
-## API
-
-All functionality lives in `base64_avx2::Base64`. The class is stateless except for the current mode and has no hidden buffer — you get a plain `std::string` back.
-
-### `Base64`
-
-```cpp
-base64_avx2::Base64 b64;                             // standard mode (default)
-base64_avx2::Base64 b64{base64_avx2::Mode::UrlSafe}; // URL-safe mode
+```cmake
+find_package(base64_avx2 2.0 CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE base64_avx2::base64_avx2)
 ```
 
-Switch the alphabet at runtime:
+Point CMake at the install prefix with `-DCMAKE_PREFIX_PATH=/desired/prefix` (or `-Dbase64_avx2_DIR=/desired/prefix/lib/cmake/base64_avx2`). A complete consumer is in [`examples/cmake-consumer`](examples/cmake-consumer). For a shared library, build with `-DBUILD_SHARED_LIBS=ON`; on Windows, make sure `base64_avx2.dll` is findable at runtime (for example, copy it next to the executable).
 
-```cpp
-b64.set(base64_avx2::Mode::UrlSafe);
+### 4. Manual compilation (GCC / Clang)
+
+Compile the library separately with AVX2, then build your application without AVX2 flags:
+
+```bash
+c++ -std=c++20 -O2 -mavx2 -I include -c src/codec.cpp src/avx2.cpp
+ar rcs libbase64_avx2.a codec.o avx2.o
+c++ -std=c++20 -O2 -I include app.cpp libbase64_avx2.a -o app
 ```
 
-### `encode`
+This works with any GCC/Clang-compatible `c++` driver and archive tool. Only the library sources require AVX2 code generation; without `-mavx2`, compilation fails at a descriptive `#error`. The application translation unit includes only the public header and needs no AVX2 flag. MSVC users should use the CMake target, which applies `/arch:AVX2` only to the library.
 
-```cpp
-std::string encode(std::string_view input);
-```
-
-Encodes arbitrary bytes. **Never fails** — any byte sequence is a valid input. Returns a `std::string`.
-
-### `decode`
-
-```cpp
-std::string decode(std::string_view input);
-```
-
-Decodes Base64. **Validates internally**. On invalid input, throws `base64_avx2::DecodeError`. Empty input returns an empty string (valid).
-
-### `validate`
-
-```cpp
-bool validate(std::string_view input) noexcept;
-```
-
-Returns `true` if `input` is well-formed Base64. **Does not throw.** Use when you want to branch on validity without exceptions:
-
-```cpp
-if (b64.validate(input)) {
-    std::string data = b64.decode(input);   // will not throw
-}
-```
-
----
-
-## URL-safe Mode
-
-URL-safe Base64 (RFC 4648 §5) replaces `+` and `/` with `-` and `_`. It is commonly used in JWTs, URL parameters, and filenames.
-
-```cpp
-using base64_avx2::Base64;
-using base64_avx2::Mode;
-
-// Construct with URL-safe
-Base64 b64{Mode::UrlSafe};
-
-// Or switch at runtime
-Base64 b64;
-b64.set(Mode::UrlSafe);
-
-// Same API as standard mode
-std::string encoded = b64.encode(data);
-std::string decoded = b64.decode(encoded);
-```
-
-| Mode | Characters 62 & 63 | Typical use |
-|---|---|---|
-| `Mode::Standard` (default) | `+` `/` | General purpose |
-| `Mode::UrlSafe` | `-` `_` | URLs, JWTs, filenames |
-
-**The two modes are not interchangeable.** Decoding standard-mode data with URL-safe mode (or vice versa) will throw `DecodeError` if the input contains the mode-specific characters.
-
----
-
-## Error Handling
-
-`decode` throws `base64_avx2::DecodeError`, which derives from `std::invalid_argument`.
-
-```cpp
-try {
-    std::string data = b64.decode(input);
-    // use data
-} catch (const base64_avx2::DecodeError& e) {
-    std::cerr << e.what() << "\n";       // base64: invalid character '$' at position 4
-    std::cerr << e.position() << "\n";   // 4
-}
-```
-
-### Failure cases
-
-| Input | `what()` |
-|---|---|
-| `"AAAA$AAA"` | `base64: invalid character '$' at position 4` |
-| `"Zg="` | `base64: length not a multiple of 4 (got 3)` |
-| `"A=AA"` | `base64: invalid padding at position 1` |
-
-### Compatibility
-
-`DecodeError` inherits from `std::invalid_argument`, so existing code that catches the base class still works:
-
-```cpp
-try {
-    auto data = b64.decode(input);
-} catch (const std::invalid_argument& e) {
-    // works
-}
-```
-
-### Non-throwing alternative
-
-If you do not want exceptions:
-
-```cpp
-if (!b64.validate(input)) {
-    std::cerr << "invalid base64\n";
-    return;
-}
-std::string data = b64.decode(input);   // will not throw
-```
-
----
-
-## Building and Testing
-
-The included test suite is built with xmake.
+### 5. xmake (GCC / Clang / MinGW)
 
 ```bash
 xmake f -m release -y
 xmake build
-xmake run
+xmake test
 ```
 
-### Test Coverage
+On Windows, run these commands from an MSYS2 MinGW environment; if xmake cannot locate the toolchain automatically, add `--toolchain=mingw --sdk=<msys2-root>/ucrt64` to the configure command. The xmake script passes `-mavx2`; MSVC users should use CMake.
 
-| Test file | Coverage |
+### CMake options when consumed as a subproject
+
+| Option | Default | Purpose |
+|---|---|---|
+| `BASE64_AVX2_BUILD_TESTS` | `OFF` as a subproject (`ON` top-level) | Build the self-contained test executable. |
+| `BUILD_SHARED_LIBS` | `OFF` | Build a shared library instead of a static one. |
+
+## Tutorial
+
+### 1. Encode and decode strings
+
+```cpp
+#include <base64_avx2.hpp>
+#include <iostream>
+
+int main() {
+    const std::string encoded = base64_avx2::encode("hello, world!");
+    std::cout << encoded << "\n";                // aGVsbG8sIHdvcmxkIQ==
+    std::cout << base64_avx2::decode(encoded) << "\n"; // hello, world!
+}
+```
+
+`encode` accepts any byte sequence (`std::string_view`). `decode` validates the input and throws `base64_avx2::Error` on malformed data.
+
+### 2. URL-safe, unpadded (JWT style)
+
+```cpp
+const base64_avx2::EncodeOptions enc{base64_avx2::Alphabet::UrlSafe, false};
+const base64_avx2::DecodeOptions dec{
+    base64_avx2::Alphabet::UrlSafe, base64_avx2::DecodePadding::Omitted, true};
+
+const std::string token = base64_avx2::encode(payload, enc);
+const std::string restored = base64_avx2::decode(token, dec);
+```
+
+`DecodePadding::Omitted` rejects any `=`. Use `Optional` to accept padded and unpadded input, or `Required` (the default) for padded input only.
+
+### 3. Encode or decode into a caller-owned buffer
+
+```cpp
+#include <span>
+
+const std::string_view input = data;
+
+std::string encoded(base64_avx2::encoded_size(input.size()), 0);
+std::span<char> encoded_span(encoded.data(), encoded.size());
+const std::size_t encoded_len = base64_avx2::encode_into(encoded_span, input);
+encoded.resize(encoded_len);
+
+std::string decoded(base64_avx2::decoded_size_max(encoded.size()), 0);
+std::span<char> decoded_span(decoded.data(), decoded.size());
+const std::size_t decoded_len = base64_avx2::decode_into(decoded_span, encoded);
+decoded.resize(decoded_len);
+```
+
+The buffer API avoids per-call allocation. `decode_into` writes only the bytes it returns and leaves the rest of a larger span untouched. Input and output must not overlap. If the output is too small, the input is validated first and then `ErrorCode::OutputTooSmall` is thrown without touching the buffer.
+
+### 4. Validate without exceptions and inspect errors
+
+```cpp
+const base64_avx2::DecodeOptions options{};  // Standard, Required padding, canonical
+
+if (!base64_avx2::validate(input, options)) {
+    // Reject, or call decode() inside try/catch for details.
+}
+
+try {
+    const std::string bytes = base64_avx2::decode(input, options);
+} catch (const base64_avx2::Error& e) {
+    e.code();   // base64_avx2::ErrorCode
+    e.index();  // offending byte offset, or base64_avx2::npos for OutputTooSmall
+    e.what();   // human-readable message
+}
+```
+
+`base64_avx2::Error` derives from `std::invalid_argument`; `ErrorCode::Ok` is never carried by an exception.
+
+## API reference
+
+All functions are in namespace `base64_avx2` and are thread-safe and stateless. `base64_avx2::version` is `"2.0.0"`.
+
+```cpp
+enum class Alphabet { Standard, UrlSafe };
+enum class DecodePadding { Required, Optional, Omitted };
+
+struct EncodeOptions { Alphabet alphabet = Alphabet::Standard; bool padded = true; };
+struct DecodeOptions {
+    Alphabet alphabet = Alphabet::Standard;
+    DecodePadding padding = DecodePadding::Required;
+    bool canonical = true;
+};
+```
+
+| Function | Behavior |
 |---|---|
-| `test_known_vectors` | RFC 4648 standard vectors |
-| `test_validate` | Validator semantics (length, characters, padding) |
-| `test_roundtrip` | Round-trip for all lengths 0..1024 |
-| `test_encode_vs_ref` | Byte-for-byte comparison against reference |
-| `test_byte_values` | Every byte value 0..255 |
-| `test_padding_positions` | Padding at SIMD block boundaries |
-| `test_plus_slash` | `+` / `/` special characters |
-| `test_invalid_chars` | Exception behavior and error positions |
-| `test_decode_length` | Decode output length assertions |
-| `test_cross_validate` | 2000 random cross-validation cases |
-| `test_mutation` | Random mutation attacks |
-| `test_urlsafe` | URL-safe alphabet behavior |
-| `test_api_consistency` | `validate` / `decode` agreement |
+| `std::string encode(std::string_view input, EncodeOptions = {})` | Encode arbitrary bytes; fails only on allocation failure. |
+| `std::size_t encode_into(std::span<char> output, std::string_view input, EncodeOptions = {})` | Encode into `output`; returns characters written; throws `OutputTooSmall` before writing if capacity is insufficient. |
+| `std::string decode(std::string_view input, DecodeOptions = {})` | Validate and decode; throws `base64_avx2::Error` on invalid input. |
+| `std::size_t decode_into(std::span<char> output, std::string_view input, DecodeOptions = {})` | Validate and decode into `output`; returns bytes written. Input errors win over `OutputTooSmall`. |
+| `bool validate(std::string_view input, DecodeOptions = {}) noexcept` | Non-throwing validity check; always agrees with `decode`. |
+| `constexpr std::size_t encoded_size(std::size_t n, bool padded = true) noexcept` | Exact encoded length. |
+| `constexpr std::size_t decoded_size_max(std::size_t n) noexcept` | Safe upper bound for a decoded buffer of `n` input characters. |
 
-## Design Notes
+`Standard` uses `A-Z a-z 0-9 + /`; `UrlSafe` uses `A-Z a-z 0-9 - _`. The alphabets are never auto-detected.
 
-### Why one class instead of free functions
+### Padding policies
 
-All functionality lives in `base64_avx2::Base64`. The mode is held as a member, so both alphabets share the same code path — the SIMD loop is compiled once, and the alphabet only affects a handful of constants at the entry of `encode` and `decode`.
+| Input form | `Required` | `Optional` | `Omitted` |
+|---|---|---|---|
+| Padded (`Zg==`, `Zm8=`, `Zm9v`) | Yes | Yes | No |
+| Unpadded (`Zg`, `Zm8`) | No | Yes | Yes |
+| Malformed length (`Zg=`) or misplaced `=` | No | No | No |
 
-### Why `decode` throws instead of returning a status
+### Canonical trailing bits and errors
 
-Silent failure (returning empty + setting an error flag) is easy to forget to check. An exception forces the caller to handle the failure path. `validate` is provided as a non-throwing escape hatch when exceptions are inconvenient.
+With `canonical = true` (default), unused low bits in the final partial quantum must be zero: `AB==` and `AAB=` are rejected with `NonCanonical` at the final payload character. Set `canonical = false` to accept non-zero trailing bits.
 
-### The `'='` trick
+| `ErrorCode` | Meaning | `index()` |
+|---|---|---|
+| `InvalidLength` | Length is invalid for the selected padding policy (also used defensively for out-of-range `DecodePadding` values). | `input.size()` |
+| `InvalidCharacter` | Byte is not in the selected alphabet and is not `=`. | Offending offset |
+| `InvalidPadding` | `=` is misplaced or more than two trailing `=` occur. | Offending offset |
+| `NonCanonical` | Unused low bits in the partial final quantum are non-zero. | Final payload offset |
+| `OutputTooSmall` | Buffer destination is too small. | `base64_avx2::npos` |
 
-Padding bytes are **never special-cased** in the SIMD loop. `'='` maps to whatever the arithmetic produces — when packed into the 24-bit output, it only pollutes bytes outside the final output length. The output buffer is sized to `out_len + 8` and trimmed with `resize()`, so the garbage is never observed.
+Precedence: structural length/padding-run checks, then the first invalid payload byte, then canonical trailing bits, then output capacity (for `decode_into`). Empty input is valid and produces zero bytes. Option enums must hold defined values; out-of-range `Alphabet` casts are outside the contract.
 
-### AVX2 lane layout
+## Build and test
 
-An AVX2 register holds 8 × 32-bit lanes. Each lane holds one Base64 group:
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
 
-- **Encode**: 3 input bytes per lane → 4 output characters per lane
-- **Decode**: 4 input characters per lane → 3 output bytes per lane
+- The self-contained suite has **95 tests, 5,133,482 checks** and typically finishes in under 10 seconds. It covers RFC 4648 vectors, every byte value, exhaustive lengths and block boundaries, both alphabets, all padding policies, canonical handling, error codes/indices/precedence, buffer sentinel guards, independent Python-generated vectors, large-input SHA-256 digests, front-and-tail OS guard pages, differential fuzzing and mutation tests.
+- CTest runs two tests: the suite above and a compile gate that invokes the configured compiler without AVX2 flags and requires the descriptive failure. CI (`.github/workflows/ci.yml`) covers GCC and Clang on Linux, AppleClang on macOS x86-64, MSVC on Windows and GCC with xmake on Linux; the Linux GCC job also verifies installed-package and FetchContent consumption.
+- Reference measurements on the development machine (i7-4700MQ Haswell, GCC 16.2, shared runner, Standard alphabet, best-of-30), buffer API throughput was:
 
-During encoding, `permutevar8x32` is used once to duplicate a boundary dword so both 128-bit lanes have self-contained data (since `shuffle_epi8` cannot cross 128-bit lanes). Character mapping uses arithmetic rather than lookup tables — `shuffle_epi8` is a scarce resource and is reserved for operations that truly need it.
+| Input | `encode_into` | `decode_into` |
+|---|---:|---:|
+| 64 B | 2699 MiB/s | 2076 MiB/s |
+| 1 KiB | 10850 MiB/s | 7866 MiB/s |
+| 64 KiB | 11805 MiB/s | 9494 MiB/s |
+| 1 MiB | 8882 MiB/s | 9145 MiB/s |
+| 8 MiB | 4638 MiB/s | 5171 MiB/s |
 
-### URL-safe alphabet constants
+Throughput depends on CPU, compiler, input size and system load; these values are indicative only.
 
-The character-to-6-bit mapping uses a correction constant for the last two characters (`+`/`-` and `/`/`_`). These constants are computed from the actual character values at the start of `decode`, so both alphabets share the same SIMD loop. The encode-side correction is computed analogously.
+## Implementation and safety
 
----
-
-## Requirements
-
-- **C++ standard**: C++20
-- **Compiler**:
-  - GCC 11+
-  - Clang 14+
-  - MSVC 19.30+ (VS 2022)
-- **CPU**: x86-64 with AVX2 support
-  - Intel Haswell (2013, 4th Gen Core) or newer
-  - AMD Excavator (2015) or newer
-- **Build tool** (for tests only): xmake 2.8+
-
-> ⚠️ **Note**: This library uses AVX2 **unconditionally**. Running on a CPU without AVX2 will trigger `SIGILL` (illegal instruction). No runtime detection is performed.
->
-> **Unsupported platforms**: Apple Silicon (M1/M2/M3), all ARM, Intel CPUs older than 2013, AMD CPUs older than 2015.
-
----
-
-## FAQ
-
-**Q: Is an empty string valid Base64?**
-
-Yes. An empty string corresponds to 0 bytes of data. `validate("") == true`, `decode("") == ""`, `encode("") == ""`.
-
-**Q: What happens if I decode invalid input?**
-
-`decode` throws `base64_avx2::DecodeError` (derived from `std::invalid_argument`). Use `validate` first if you do not want exceptions.
-
-**Q: Why not use lookup tables for character mapping?**
-
-The 6-bit to ASCII mapping uses arithmetic (4 comparisons + 4 conditional add/subtract), saving roughly 5 instructions over table lookups. `shuffle_epi8` is a scarce resource (only one execution port), and it is reserved for operations that truly need it.
-
-**Q: Can I use this on a non-AVX2 CPU?**
-
-Yes, but the code needs modification: add runtime detection (`__builtin_cpu_supports("avx2")`) and a scalar fallback path. The current version does not do this, because the vast majority of x86-64 users already have AVX2.
-
-**Q: Is a `Base64` instance thread-safe?**
-
-`encode` and `decode` do not mutate any member state, so a `const` instance can be shared across threads. Calling `set()` concurrently with other operations is not safe — use a separate instance per thread, or set the mode once before spawning threads.
-
-**Q: How does this compare to aklomp/base64?**
-
-aklomp's library is more mature and slightly faster (it uses dual-block parallelism and more aggressive hand optimization), but it is not header-only, so integration cost is higher. This library is more lightweight — single file, fast enough.
-
-**Q: Why not return `std::vector<uint8_t>` for decoded data?**
-
-`std::string` is the de facto standard "byte buffer" in C++ and pairs naturally with `std::string_view`. Also, `std::string`'s SSO (small string optimization) is friendlier for short data than `std::vector`.
-
----
+- Public header: [`include/base64_avx2.hpp`](include/base64_avx2.hpp). Sources: `src/codec.cpp` (API, errors, capacity), `src/kernel.hpp` (AVX2 gate, padding planner, scalar tail), `src/avx2.cpp` (encoder and decoder kernels).
+- Encoder: 24 bytes to 32 characters per block; overlap-load reshuffle with masks, `vpmulhuw` and `vpmullw`; four-block unrolling; 12-byte SIMD tail; scalar handling for the final 0–11 bytes and padding.
+- Decoder: fused hash-LUT validation/translation, 128-character unrolled loop, `vpmaddubsw`/`vpmaddwd` packing without `vpermd`, exact-tail-safe stores, 16-character SIMD tail, and a shared scalar tail for exact error locations.
+- No load or store goes outside the caller input/output bounds. Overlapping stores are used only when later real output bytes overwrite the overlap; the final store writes exactly 24 or 12 bytes. `validate`, `decode` and `decode_into` run the same kernel, so validity always agrees.
+- The public header defines the API and documented behavior; the test suite exercises RFC 4648 vectors, padding policies, error precedence and buffer-boundary guarantees.
 
 ## License
 
-MIT License
-
-Copyright (c) 2026 0329-at
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+This project is licensed under the **MIT + No Capture License (MITNC-1.1)**, SPDX identifier `LicenseRef-MITNC-1.1` — see [`LICENSE`](LICENSE). It is a **source-available** license, not OSI-approved open source. Commercial use, modification and redistribution are permitted for parties that are not Excluded Parties under the license terms; keep the license text, copyright notice and SPDX/Rights-Reserved headers with copies. Algorithm/table material adapted from aklomp/base64 (BSD-2-Clause) and simdutf (MIT) remains under its original license; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

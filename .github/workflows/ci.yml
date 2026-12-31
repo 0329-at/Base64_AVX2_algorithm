@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-gcc:
+    name: Linux / GCC / CMake
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Install and consume package
+        run: |
+          cmake --install build --prefix "$PWD/install"
+          cmake -S examples/cmake-consumer -B build-consumer -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/install"
+          cmake --build build-consumer
+          ./build-consumer/base64_avx2_consumer
+      - name: Verify FetchContent example (local source override)
+        run: |
+          cmake -S examples/fetchcontent-consumer -B build-fetchcontent -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFETCHCONTENT_SOURCE_DIR_BASE64_AVX2="$PWD"
+          cmake --build build-fetchcontent
+          ./build-fetchcontent/base64_avx2_fetchcontent_consumer
+
+  linux-clang:
+    name: Linux / Clang / CMake
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang and Ninja
+        run: sudo apt-get update && sudo apt-get install -y clang ninja-build
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  macos-appleclang:
+    name: macOS / AppleClang / CMake
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  windows-msvc:
+    name: Windows / MSVC / CMake
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Install and consume package
+        run: |
+          cmake --install build --config Release --prefix "$env:GITHUB_WORKSPACE/install"
+          cmake -S examples/cmake-consumer -B build-consumer -A x64 `
+            -DCMAKE_PREFIX_PATH="$env:GITHUB_WORKSPACE/install"
+          cmake --build build-consumer --config Release
+          & ".\build-consumer\Release\base64_avx2_consumer.exe"
+
+  linux-xmake:
+    name: Linux / GCC / xmake
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Configure
+        run: xmake f -m release -y
+      - name: Build
+        run: xmake build -y
+      - name: Test
+        run: xmake test

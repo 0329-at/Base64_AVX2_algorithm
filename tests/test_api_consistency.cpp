@@ -1,114 +1,303 @@
-#include "Base64_algorithm.hpp"
-#include "test_utils.hpp"
-#include <gtest/gtest.h>
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
+// Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
+#include "support/ref_base64.hpp"
+#include "support/test_framework.hpp"
+#include "support/test_helpers.hpp"
+
+#include <base64_avx2.hpp>
+
+#include <cstddef>
 #include <random>
+#include <span>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
-using base64_avx2::Base64;
-using base64_avx2::DecodeError;
+using enum base64_avx2::Alphabet;
+using enum base64_avx2::DecodePadding;
+using enum base64_avx2::ErrorCode;
 
-TEST(ApiConsistency, ValidateAndDecodeAgree) {
-    std::mt19937 rng(0x12345678);
-    Base64 b64;
-
-    // 随机合法输入
-    for (int iter = 0; iter < 300; ++iter) {
-        std::uniform_int_distribution<int> len_d(0, 300);
-        const int len = len_d(rng);
-        const std::string data = test_util::random_string(rng, (std::size_t)len);
-        const std::string enc = b64.encode(data);
-
-        ASSERT_TRUE(b64.validate(enc));
-        EXPECT_NO_THROW((void)b64.decode(enc));
-    }
-
-    // 随机非法输入
-    const char bad[] = {'$', '-', '_', ' ', '\n', '@', '#'};
-    for (int iter = 0; iter < 300; ++iter) {
-        std::uniform_int_distribution<int> len_d(1, 100);
-        const int len = len_d(rng);
-        std::string data = test_util::random_string(rng, (std::size_t)len);
-        std::string enc = b64.encode(data);   // ← 去掉 const
-        if (enc.empty()) continue;
-
-        std::uniform_int_distribution<std::size_t> pos_d(0, enc.size() - 1);
-        const std::size_t p = pos_d(rng);
-        enc[p] = bad[rng() % (sizeof(bad))];  // ← 现在可以改了
-
-        const bool valid = b64.validate(enc);
-        if (!valid) {
-            EXPECT_THROW((void)b64.decode(enc), DecodeError)
-                << "iter " << iter << " pos " << p;
+TEST(ApiConsistency, ValidateDecodeDecodeIntoAlwaysAgree) {
+    std::mt19937 rng(0xA11CEu);
+    const std::string tokens =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_=$ @\t\n";
+    for (int iteration = 0; iteration < 400; ++iteration) {
+        const std::size_t length = rng() % 90;
+        std::string input(length, '\0');
+        for (char& ch : input) {
+            if (rng() % 5 == 0) {
+                ch = static_cast<char>(rng() & 0xFFu);
+            } else {
+                ch = tokens[rng() % tokens.size()];
+            }
+        }
+        for (const testhelp::DecodeVariation& variation : testhelp::all_decode_variations()) {
+            const base64_avx2::DecodeOptions options{variation.alphabet, variation.padding,
+                                                variation.canonical};
+            const std::string ctx = testhelp::decode_context(variation.alphabet,
+                                                             variation.padding,
+                                                             variation.canonical) +
+                                    " input=" + testfw::describe(input) +
+                                    " iteration=" + std::to_string(iteration);
+            const bool valid = base64_avx2::validate(input, options);
+            const testhelp::DecodeCall call = testhelp::call_decode(input, options);
+            EXPECT_EQ(call.threw, !valid) << ctx;
+            const std::size_t capacity = input.size() * 2 + 32;
+            const testhelp::DecodeIntoCall into =
+                testhelp::call_decode_into(input, options, capacity, '\xCD');
+            EXPECT_EQ(into.threw, !valid) << ctx;
+            if (valid) {
+                EXPECT_FALSE(call.threw) << ctx;
+                EXPECT_FALSE(into.threw) << ctx;
+                if (!call.threw && !into.threw) {
+                    EXPECT_EQ(into.written, call.value.size()) << ctx;
+                    EXPECT_EQ(into.buffer.substr(0, into.written), call.value) << ctx;
+                    EXPECT_EQ(into.buffer.substr(into.written),
+                              std::string(capacity - into.written, '\xCD'))
+                        << ctx;
+                }
+            } else if (call.threw && into.threw) {
+                EXPECT_TRUE(call.is_base64_error) << ctx;
+                EXPECT_TRUE(into.is_base64_error) << ctx;
+                if (call.is_base64_error && into.is_base64_error) {
+                    EXPECT_EQ(static_cast<int>(call.code), static_cast<int>(into.code)) << ctx;
+                    EXPECT_EQ(call.index, into.index) << ctx;
+                }
+            }
         }
     }
 }
 
-// decode 对 encode 的输出始终有效（各种长度）
-TEST(ApiConsistency, DecodeAcceptsEncodeOutput) {
-    std::mt19937 rng(0);
-    Base64 b64;
-    for (std::size_t len : {0u, 1u, 2u, 3u, 24u, 32u, 33u, 48u, 100u, 1024u}) {
-        const std::string data = test_util::random_string(rng, len);
-        const std::string enc = b64.encode(data);
-        ASSERT_TRUE(b64.validate(enc)) << "len=" << len;
-        EXPECT_EQ(b64.decode(enc), data) << "len=" << len;
-    }
-}
-
-// 空输入：合法、不抛、返回空
-TEST(ApiConsistency, EmptyInputIsValidAndSafe) {
-    Base64 b64;
-    EXPECT_TRUE(b64.validate(""));
-    EXPECT_NO_THROW((void)b64.decode(""));
-    EXPECT_EQ(b64.decode(""), "");
-    EXPECT_EQ(b64.encode(""), "");
-}
-
-// DecodeError 是 std::invalid_argument 的子类
-TEST(ApiConsistency, DecodeErrorIsInvalidArgument) {
-    Base64 b64;
-    try {
-        (void)b64.decode("$AAA");
-        FAIL() << "should throw";
-    } catch (const std::invalid_argument& e) {
-        // 用基类引用捕获，仍然能拿到 what()
-        EXPECT_FALSE(std::string(e.what()).empty());
-    }
-}
-
-// 抛出后对象仍然可用
-TEST(ApiConsistency, ObjectUsableAfterException) {
-    Base64 b64;
-
-    EXPECT_THROW((void)b64.decode("$AAA"), DecodeError);
-
-    // 同一个对象继续用
-    const std::string enc = b64.encode("hello");
-    EXPECT_EQ(b64.decode(enc), "hello");
-
-    EXPECT_THROW((void)b64.decode("Zg="), DecodeError);
-    EXPECT_EQ(b64.decode(b64.encode("world")), "world");
-}
-
-// 异常信息携带出错位置
-TEST(ApiConsistency, ExceptionPositionIsConsistent) {
-    Base64 b64;
-
-    struct Case {
-        const char* in;
-        std::size_t pos;
-    };
-    const Case cases[] = {
-        {"AAAA$AAA", 4},
-        {"A$AA",     1},
-        {"AAA$",     3},
-    };
-    for (const auto& c : cases) {
-        try {
-            (void)b64.decode(c.in);
-            FAIL() << "should throw for " << c.in;
-        } catch (const DecodeError& e) {
-            EXPECT_EQ(e.position(), c.pos) << "input: " << c.in;
+TEST(ApiConsistency, ValidateDecodeDecodeIntoAgreeOnMutations) {
+    std::mt19937 rng(0xB0B5u);
+    for (int iteration = 0; iteration < 150; ++iteration) {
+        const std::size_t length = rng() % 120;
+        std::string data(length, '\0');
+        for (char& ch : data) ch = static_cast<char>(rng() & 0xFFu);
+        for (const testhelp::EncodeVariation& encode_variation :
+             testhelp::all_encode_variations()) {
+            std::string encoded =
+                base64_avx2::encode(data, {encode_variation.alphabet, encode_variation.padded});
+            const unsigned mutation = rng() % 5;
+            if (mutation == 0 && !encoded.empty()) {
+                encoded[rng() % encoded.size()] = static_cast<char>(rng() & 0xFFu);
+            } else if (mutation == 1) {
+                encoded.insert(encoded.begin() + static_cast<std::ptrdiff_t>(rng() % (encoded.size() + 1)),
+                               '$');
+            } else if (mutation == 2 && !encoded.empty()) {
+                encoded.erase(encoded.begin() + static_cast<std::ptrdiff_t>(rng() % encoded.size()));
+            } else if (mutation == 3) {
+                encoded.push_back('=');
+            } else if (mutation == 4 && !encoded.empty()) {
+                encoded.resize(rng() % encoded.size());
+            }
+            for (const testhelp::DecodeVariation& variation :
+                 testhelp::all_decode_variations()) {
+                const base64_avx2::DecodeOptions options{variation.alphabet, variation.padding,
+                                                    variation.canonical};
+                const std::string ctx = testhelp::decode_context(variation.alphabet,
+                                                                 variation.padding,
+                                                                 variation.canonical) +
+                                        " input=" + testfw::describe(encoded);
+                const bool valid = base64_avx2::validate(encoded, options);
+                const testhelp::DecodeCall call = testhelp::call_decode(encoded, options);
+                const testhelp::DecodeIntoCall into =
+                    testhelp::call_decode_into(encoded, options, encoded.size() * 2 + 16, '\xAB');
+                EXPECT_EQ(call.threw, !valid) << ctx;
+                EXPECT_EQ(into.threw, !valid) << ctx;
+                if (valid) {
+                    if (!call.threw && !into.threw) {
+                        EXPECT_EQ(into.written, call.value.size()) << ctx;
+                        EXPECT_EQ(into.buffer.substr(0, into.written), call.value) << ctx;
+                    }
+                } else if (call.threw && into.threw && call.is_base64_error &&
+                           into.is_base64_error) {
+                    EXPECT_EQ(static_cast<int>(call.code), static_cast<int>(into.code)) << ctx;
+                    EXPECT_EQ(call.index, into.index) << ctx;
+                }
+                CHECK_DECODE_CTX(encoded, variation.alphabet, variation.padding,
+                                 variation.canonical, "mutation agreement");
+            }
         }
     }
+}
+
+TEST(ApiConsistency, EveryErrorClassHasExpectedCodeIndexAndMessage) {
+    struct Record {
+        const char* name;
+        testfw::ErrorReport report;
+        base64_avx2::ErrorCode code;
+        std::size_t index;
+    };
+    std::string small(2, 'x');
+    std::string enc_small(3, 'y');
+    Record records[] = {
+        {"InvalidLength",
+         testfw::capture_error([&]() { base64_avx2::decode("Zg=", {Standard, Required, true}); }),
+         InvalidLength, 3},
+        {"InvalidCharacter",
+         testfw::capture_error([&]() { base64_avx2::decode("$AAA", {Standard, Required, true}); }),
+         InvalidCharacter, 0},
+        {"InvalidPadding",
+         testfw::capture_error([&]() { base64_avx2::decode("A=AA", {Standard, Required, true}); }),
+         InvalidPadding, 1},
+        {"NonCanonical",
+         testfw::capture_error([&]() { base64_avx2::decode("AB==", {Standard, Required, true}); }),
+         NonCanonical, 1},
+        {"OutputTooSmall(decode_into)",
+         testfw::capture_error([&]() {
+             base64_avx2::decode_into(std::span<char>(small.data(), small.size()), "Zm9v",
+                                       {Standard, Required, true});
+         }),
+         OutputTooSmall, base64_avx2::npos},
+        {"OutputTooSmall(encode_into)",
+         testfw::capture_error([&]() {
+             base64_avx2::encode_into(std::span<char>(enc_small.data(), enc_small.size()), "hello");
+         }),
+         OutputTooSmall, base64_avx2::npos},
+    };
+    for (const Record& record : records) {
+        EXPECT_TRUE(record.report.threw) << record.name;
+        EXPECT_TRUE(record.report.is_base64_error) << record.name;
+        EXPECT_TRUE(record.report.is_invalid_argument) << record.name;
+        if (record.report.is_base64_error) {
+            EXPECT_NE(static_cast<int>(record.report.code), static_cast<int>(Ok)) << record.name;
+            EXPECT_EQ(static_cast<int>(record.report.code), static_cast<int>(record.code)) << record.name;
+            EXPECT_EQ(record.report.index, record.index) << record.name;
+            EXPECT_FALSE(record.report.message.empty()) << record.name;
+        }
+    }
+    EXPECT_EQ(small, std::string(2, 'x'));
+    EXPECT_EQ(enc_small, std::string(3, 'y'));
+}
+
+TEST(ApiConsistency, FunctionsAreStatelessAcrossCallsAndErrors) {
+    const std::string data = testhelp::pattern_bytes(257, 0xFACEu);
+    const std::string encoded_standard = base64_avx2::encode(data, {Standard, true});
+    const std::string encoded_urlsafe = base64_avx2::encode(data, {UrlSafe, false});
+    EXPECT_EQ(base64_avx2::decode(encoded_standard, {Standard, Required, true}), data);
+    EXPECT_EQ(base64_avx2::decode(encoded_urlsafe, {UrlSafe, Omitted, true}), data);
+    EXPECT_TRUE(base64_avx2::validate(encoded_standard));
+    EXPECT_TRUE(base64_avx2::validate(encoded_urlsafe, {UrlSafe, Omitted, true}));
+
+    // Interleave failures and successes; no state may leak between calls.
+    for (int iteration = 0; iteration < 50; ++iteration) {
+        EXPECT_THROW_AS(base64_avx2::decode("$AAA", {Standard, Required, true}), base64_avx2::Error);
+        EXPECT_THROW_AS(base64_avx2::decode("Zg=", {Standard, Required, true}), base64_avx2::Error);
+        EXPECT_THROW_AS(base64_avx2::decode("A=AA", {Standard, Required, true}), base64_avx2::Error);
+        EXPECT_THROW_AS(base64_avx2::decode("AB==", {Standard, Required, true}), base64_avx2::Error);
+        EXPECT_FALSE(base64_avx2::validate("AAAA$AAA"));
+        EXPECT_EQ(base64_avx2::encode(data, {Standard, true}), encoded_standard);
+        EXPECT_EQ(base64_avx2::encode(data, {UrlSafe, false}), encoded_urlsafe);
+        EXPECT_EQ(base64_avx2::decode(encoded_standard, {Standard, Required, true}), data);
+        EXPECT_EQ(base64_avx2::decode(encoded_urlsafe, {UrlSafe, Omitted, true}), data);
+        EXPECT_EQ(base64_avx2::encode("hello"), std::string("aGVsbG8="));
+        EXPECT_EQ(base64_avx2::decode("aGVsbG8="), std::string("hello"));
+
+        std::string too_small(2, 'x');
+        const testfw::ErrorReport report = testfw::capture_error([&]() {
+            base64_avx2::decode_into(std::span<char>(too_small.data(), too_small.size()),
+                                      "Zm9v");
+        });
+        EXPECT_TRUE(report.is_base64_error);
+        std::string buffer(3, 'y');
+        EXPECT_EQ(base64_avx2::decode_into(std::span<char>(buffer.data(), buffer.size()), "Zm9v"),
+                  std::size_t{3});
+        EXPECT_EQ(buffer, std::string("foo"));
+        EXPECT_EQ(too_small, std::string(2, 'x'));
+    }
+}
+
+TEST(ApiConsistency, VersionConstantsAreTwoZeroZero) {
+    // v2 is AVX2-only and must no longer expose active_backend() or scalar
+    // selection; this suite intentionally references none of the removed API.
+    EXPECT_EQ(base64_avx2::version_major, 2);
+    EXPECT_EQ(base64_avx2::version_minor, 0);
+    EXPECT_EQ(base64_avx2::version_patch, 0);
+    EXPECT_EQ(base64_avx2::version_major, BASE64_AVX2_VERSION_MAJOR);
+    EXPECT_EQ(base64_avx2::version_minor, BASE64_AVX2_VERSION_MINOR);
+    EXPECT_EQ(base64_avx2::version_patch, BASE64_AVX2_VERSION_PATCH);
+    EXPECT_EQ(std::string(base64_avx2::version), std::string("2.0.0"));
+    const std::string composed = std::to_string(base64_avx2::version_major) + "." +
+                                 std::to_string(base64_avx2::version_minor) + "." +
+                                 std::to_string(base64_avx2::version_patch);
+    EXPECT_EQ(std::string(base64_avx2::version), composed);
+    EXPECT_EQ(base64_avx2::npos, static_cast<std::size_t>(-1));
+}
+
+TEST(ApiConsistency, InvalidPaddingEnumeratorIsRejectedDefensively) {
+    const base64_avx2::DecodePadding invalid_padding = static_cast<base64_avx2::DecodePadding>(7);
+
+    // Empty input stays valid regardless of the padding enumerator.
+    for (const base64_avx2::Alphabet alphabet : {Standard, UrlSafe}) {
+        for (const bool canonical : {true, false}) {
+            const base64_avx2::DecodeOptions options{alphabet, invalid_padding, canonical};
+            const std::string ctx = testhelp::decode_context(alphabet, invalid_padding, canonical);
+            EXPECT_TRUE(base64_avx2::validate("", options)) << ctx;
+            EXPECT_EQ(base64_avx2::decode("", options), std::string()) << ctx;
+            EXPECT_EQ(base64_avx2::decode_into(std::span<char>(), "", options), std::size_t{0}) << ctx;
+            std::string buffer(8, '\xCC');
+            EXPECT_EQ(base64_avx2::decode_into(std::span<char>(buffer.data(), buffer.size()), "", options),
+                      std::size_t{0})
+                << ctx;
+            EXPECT_EQ(buffer, std::string(8, '\xCC')) << ctx;
+        }
+    }
+
+    // Non-empty inputs are rejected as InvalidLength at input.size(), before any
+    // structural, character, canonical, or output-capacity checks.
+    const std::string inputs[] = {
+        "A", "Zg=", "AAAA", "$AAA", "AB==", "A=AA", "AAAA====", "AAAAA",
+        std::string(64, 'A'), std::string(1, '\0'),
+    };
+    for (const std::string& input : inputs) {
+        for (const base64_avx2::Alphabet alphabet : {Standard, UrlSafe}) {
+            for (const bool canonical : {true, false}) {
+                const base64_avx2::DecodeOptions options{alphabet, invalid_padding, canonical};
+                const std::string ctx = testhelp::decode_context(alphabet, invalid_padding, canonical) +
+                                        " input=" + testfw::describe(input);
+                EXPECT_FALSE(base64_avx2::validate(input, options)) << ctx;
+                const testhelp::DecodeCall call = testhelp::call_decode(input, options);
+                EXPECT_TRUE(call.threw) << ctx;
+                if (call.threw) {
+                    EXPECT_TRUE(call.is_base64_error) << ctx;
+                    if (call.is_base64_error) {
+                        EXPECT_EQ(static_cast<int>(call.code), static_cast<int>(InvalidLength)) << ctx;
+                        EXPECT_EQ(call.index, input.size()) << ctx;
+                        EXPECT_FALSE(call.message.empty()) << ctx;
+                    }
+                }
+                for (const std::size_t capacity : {input.size() * 2 + 8, std::size_t{0}}) {
+                    std::string buffer(capacity, '\xCD');
+                    const testfw::ErrorReport report = testfw::capture_error([&]() {
+                        base64_avx2::decode_into(std::span<char>(buffer.data(), buffer.size()), input,
+                                            options);
+                    });
+                    const std::string cap_ctx = ctx + " capacity=" + std::to_string(capacity);
+                    EXPECT_TRUE(report.threw) << cap_ctx;
+                    EXPECT_TRUE(report.is_base64_error) << cap_ctx;
+                    if (report.is_base64_error) {
+                        EXPECT_EQ(static_cast<int>(report.code), static_cast<int>(InvalidLength))
+                            << cap_ctx;
+                        EXPECT_EQ(report.index, input.size()) << cap_ctx;
+                        EXPECT_FALSE(report.message.empty()) << cap_ctx;
+                    }
+                }
+            }
+        }
+    }
+
+    // Well-defined padding enumerators keep their documented behavior.
+    EXPECT_TRUE(base64_avx2::validate("AAAA", {Standard, Required, true}));
+    EXPECT_TRUE(base64_avx2::validate("AAAA", {Standard, Optional, true}));
+    EXPECT_TRUE(base64_avx2::validate("AAAA", {Standard, Omitted, true}));
+    EXPECT_TRUE(base64_avx2::validate("Zg==", {Standard, Required, true}));
+    EXPECT_FALSE(base64_avx2::validate("Zg==", {Standard, Omitted, true}));
+    EXPECT_TRUE(base64_avx2::validate("Zg", {Standard, Optional, true}));
+    EXPECT_FALSE(base64_avx2::validate("Zg", {Standard, Required, true}));
+    EXPECT_FALSE(base64_avx2::validate("$AAA", {Standard, Required, true}));
+    EXPECT_EQ(base64_avx2::decode("AAAA", {Standard, Required, true}),
+              testhelp::bytes({0x00, 0x00, 0x00}));
+    EXPECT_EQ(base64_avx2::decode("Zg==", {Standard, Required, true}), std::string("f"));
 }
