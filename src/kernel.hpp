@@ -137,14 +137,12 @@ inline constexpr char kUrlEncodeTable[] =
 // multiple of 4; it is the number of payload characters already consumed. The
 // output offset is therefore pos / 4 * 3.
 template <bool Write>
-[[nodiscard]] inline DecodeResult decode_tail([[maybe_unused]] char* output,
+[[nodiscard]] inline constexpr DecodeResult decode_tail([[maybe_unused]] char* output,
                                                std::size_t pos,
                                                std::string_view input,
                                                const DecodePlan& plan,
                                                const DecodeOptions& options) noexcept {
     const std::int8_t* const table = decode_table(options.alphabet);
-    const unsigned char* const src =
-        reinterpret_cast<const unsigned char*>(input.data());
     std::size_t out_pos = (pos / 4) * 3;
     const std::size_t data_len = plan.data_len;
 
@@ -157,19 +155,22 @@ template <bool Write>
         return result;
     };
 
+    auto byte_at = [&](std::size_t index) noexcept -> unsigned char {
+        return static_cast<unsigned char>(input[index]);
+    };
     auto lookup = [&](std::size_t index) noexcept -> int {
-        return table[src[index]];
+        return table[byte_at(index)];
     };
 
     while (pos + 4 <= data_len) {
         const int v0 = lookup(pos);
-        if (v0 < 0) return fail(classify_invalid_byte(src[pos]), pos);
+        if (v0 < 0) return fail(classify_invalid_byte(byte_at(pos)), pos);
         const int v1 = lookup(pos + 1);
-        if (v1 < 0) return fail(classify_invalid_byte(src[pos + 1]), pos + 1);
+        if (v1 < 0) return fail(classify_invalid_byte(byte_at(pos + 1)), pos + 1);
         const int v2 = lookup(pos + 2);
-        if (v2 < 0) return fail(classify_invalid_byte(src[pos + 2]), pos + 2);
+        if (v2 < 0) return fail(classify_invalid_byte(byte_at(pos + 2)), pos + 2);
         const int v3 = lookup(pos + 3);
-        if (v3 < 0) return fail(classify_invalid_byte(src[pos + 3]), pos + 3);
+        if (v3 < 0) return fail(classify_invalid_byte(byte_at(pos + 3)), pos + 3);
         if constexpr (Write) {
             output[out_pos] = static_cast<char>((v0 << 2) | (v1 >> 4));
             output[out_pos + 1] = static_cast<char>(((v1 & 0x0F) << 4) | (v2 >> 2));
@@ -189,9 +190,9 @@ template <bool Write>
 
     if (rem == 2) {
         const int v0 = lookup(pos);
-        if (v0 < 0) return fail(classify_invalid_byte(src[pos]), pos);
+        if (v0 < 0) return fail(classify_invalid_byte(byte_at(pos)), pos);
         const int v1 = lookup(pos + 1);
-        if (v1 < 0) return fail(classify_invalid_byte(src[pos + 1]), pos + 1);
+        if (v1 < 0) return fail(classify_invalid_byte(byte_at(pos + 1)), pos + 1);
         if (options.canonical && (v1 & 0x0F) != 0) {
             return fail(ErrorCode::NonCanonical, data_len - 1);
         }
@@ -201,11 +202,11 @@ template <bool Write>
         out_pos += 1;
     } else if (rem == 3) {
         const int v0 = lookup(pos);
-        if (v0 < 0) return fail(classify_invalid_byte(src[pos]), pos);
+        if (v0 < 0) return fail(classify_invalid_byte(byte_at(pos)), pos);
         const int v1 = lookup(pos + 1);
-        if (v1 < 0) return fail(classify_invalid_byte(src[pos + 1]), pos + 1);
+        if (v1 < 0) return fail(classify_invalid_byte(byte_at(pos + 1)), pos + 1);
         const int v2 = lookup(pos + 2);
-        if (v2 < 0) return fail(classify_invalid_byte(src[pos + 2]), pos + 2);
+        if (v2 < 0) return fail(classify_invalid_byte(byte_at(pos + 2)), pos + 2);
         if (options.canonical && (v2 & 0x03) != 0) {
             return fail(ErrorCode::NonCanonical, data_len - 1);
         }
@@ -227,19 +228,21 @@ template <bool Write>
 
 // Encode the suffix starting at `pos`, which is a multiple of 3. Writes at
 // output offset pos / 3 * 4 and returns the total number of characters written.
-[[nodiscard]] inline std::size_t encode_tail(char* output, std::string_view input,
+[[nodiscard]] inline constexpr std::size_t encode_tail(char* output, std::string_view input,
                                               std::size_t pos, bool padded,
                                               Alphabet alphabet) noexcept {
-    const unsigned char* const src =
-        reinterpret_cast<const unsigned char*>(input.data());
     const char* const table = encode_table(alphabet);
     const std::size_t n = input.size();
     std::size_t out_pos = (pos / 3) * 4;
 
+    auto byte_at = [&](std::size_t index) noexcept -> std::uint32_t {
+        return static_cast<unsigned char>(input[index]);
+    };
+
     while (pos + 3 <= n) {
-        const std::uint32_t triple = (static_cast<std::uint32_t>(src[pos]) << 16) |
-                                     (static_cast<std::uint32_t>(src[pos + 1]) << 8) |
-                                     static_cast<std::uint32_t>(src[pos + 2]);
+        const std::uint32_t triple = (byte_at(pos) << 16) |
+                                     (byte_at(pos + 1) << 8) |
+                                     byte_at(pos + 2);
         output[out_pos] = table[(triple >> 18) & 0x3F];
         output[out_pos + 1] = table[(triple >> 12) & 0x3F];
         output[out_pos + 2] = table[(triple >> 6) & 0x3F];
@@ -250,7 +253,7 @@ template <bool Write>
 
     const std::size_t rem = n - pos;
     if (rem == 1) {
-        const std::uint32_t b0 = src[pos];
+        const std::uint32_t b0 = byte_at(pos);
         output[out_pos] = table[(b0 >> 2) & 0x3F];
         output[out_pos + 1] = table[(b0 & 0x03) << 4];
         out_pos += 2;
@@ -260,8 +263,8 @@ template <bool Write>
             out_pos += 2;
         }
     } else if (rem == 2) {
-        const std::uint32_t b0 = src[pos];
-        const std::uint32_t b1 = src[pos + 1];
+        const std::uint32_t b0 = byte_at(pos);
+        const std::uint32_t b1 = byte_at(pos + 1);
         output[out_pos] = table[(b0 >> 2) & 0x3F];
         output[out_pos + 1] = table[((b0 & 0x03) << 4) | (b1 >> 4)];
         output[out_pos + 2] = table[(b1 & 0x0F) << 2];
