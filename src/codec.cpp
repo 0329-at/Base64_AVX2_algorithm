@@ -74,37 +74,16 @@ Error::Error(ErrorCode code, std::size_t index, std::string message)
 
 Error::~Error() noexcept = default;
 
-namespace detail {
-
-std::string encode_runtime(std::string_view input, EncodeOptions options) {
+std::string encode(std::string_view input, EncodeOptions options) {
     const std::size_t size = encoded_size(input.size(), options.padded);
     std::string output(size, '\0');
     if (size == 0) return output;
-    encode_avx2(std::span<char>(output.data(), output.size()), input, options);
+    detail::encode_avx2(std::span<char>(output.data(), output.size()), input, options);
     return output;
 }
 
-std::string decode_runtime(std::string_view input, DecodeOptions options) {
-    if (input.empty()) return {};
-
-    const DecodePlan plan = make_decode_plan(input, options.padding);
-    if (!plan.ok()) {
-        DecodeResult result{};
-        result.error = plan.error;
-        result.error_index = plan.error_index;
-        throw_decode_error(result, input, options, 0);
-    }
-
-    std::string output(plan.output_size, '\0');
-    const DecodeResult result =
-        decode_avx2_with_plan(output.data(), output.size(), input, options, plan);
-    if (!result.ok()) throw_decode_error(result, input, options, output.size());
-    output.resize(result.written);
-    return output;
-}
-
-std::size_t encode_into_runtime(std::span<char> output, std::string_view input,
-                                EncodeOptions options) {
+std::size_t encode_into(std::span<char> output, std::string_view input,
+                        EncodeOptions options) {
     const std::size_t required = encoded_size(input.size(), options.padded);
     if (output.size() < required) {
         throw Error(ErrorCode::OutputTooSmall, npos,
@@ -112,20 +91,38 @@ std::size_t encode_into_runtime(std::span<char> output, std::string_view input,
                         + " bytes, got " + to_string(output.size()) + ")");
     }
     if (required == 0) return 0;
-    return encode_avx2(output, input, options);
+    return detail::encode_avx2(output, input, options);
 }
 
-std::size_t decode_into_runtime(std::span<char> output, std::string_view input,
-                                DecodeOptions options) {
-    const DecodeResult result = decode_avx2(output.data(), output.size(), input, options);
+std::string decode(std::string_view input, DecodeOptions options) {
+    if (input.empty()) return {};
+
+    const detail::DecodePlan plan = detail::make_decode_plan(input, options.padding);
+    if (!plan.ok()) {
+        detail::DecodeResult result{};
+        result.error = plan.error;
+        result.error_index = plan.error_index;
+        throw_decode_error(result, input, options, 0);
+    }
+
+    std::string output(plan.output_size, '\0');
+    const detail::DecodeResult result =
+        detail::decode_avx2_with_plan(output.data(), output.size(), input, options, plan);
+    if (!result.ok()) throw_decode_error(result, input, options, output.size());
+    output.resize(result.written);
+    return output;
+}
+
+std::size_t decode_into(std::span<char> output, std::string_view input,
+                        DecodeOptions options) {
+    const detail::DecodeResult result =
+        detail::decode_avx2(output.data(), output.size(), input, options);
     if (!result.ok()) throw_decode_error(result, input, options, output.size());
     return result.written;
 }
 
-bool validate_runtime(std::string_view input, DecodeOptions options) noexcept {
-    return validate_avx2(input, options).ok();
+bool validate(std::string_view input, DecodeOptions options) noexcept {
+    return detail::validate_avx2(input, options).ok();
 }
-
-} // namespace detail
 
 } // namespace base64_avx2

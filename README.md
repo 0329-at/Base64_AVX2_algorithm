@@ -145,26 +145,6 @@ try {
 
 `validate()` is noexcept and agrees with `decode()`. `Error` derives from `std::invalid_argument` and carries a precise code and byte offset.
 
-### Compile-time and runtime
-The same API works in both constant expressions and at runtime: `encode()`, `decode()`, `encode_into()`, `decode_into()`, and `validate()` are all `constexpr` and call the AVX2 library when evaluated at runtime. Compile-time evaluation uses a portable scalar path and C++20 constexpr support. Use the string-returning calls directly in expressions, or the buffer calls when storing results in fixed-size storage without allocation in either context:
-
-```cpp
-#include <array>
-#include <utility>
-#include <base64_avx2.hpp>
-
-static_assert(base64_avx2::encode("hello").size() == 8);
-static_assert(base64_avx2::decode("aGVsbG8=")[4] == 'o');
-static_assert(base64_avx2::validate("aGVsbG8="));
-
-constexpr auto kHello = [] {
-    std::array<char, base64_avx2::decoded_size_max(8)> bytes{};
-    const auto n = base64_avx2::decode_into(bytes, "aGVsbG8=");
-    return std::pair{bytes, n};
-}();
-static_assert(kHello.second == 5 && kHello.first[0] == 'h');
-```
-
 ## API overview
 
 All functions live in namespace `base64_avx2`, are stateless and thread-safe. `base64_avx2::version` is `"2.0.0"`.

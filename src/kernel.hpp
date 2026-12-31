@@ -25,7 +25,7 @@ struct DecodeResult {
     std::size_t error_index = 0;
     ErrorCode error = ErrorCode::Ok;
 
-    [[nodiscard]] bool ok() const noexcept { return error == ErrorCode::Ok; }
+    [[nodiscard]] constexpr bool ok() const noexcept { return error == ErrorCode::Ok; }
 };
 
 struct DecodePlan {
@@ -34,10 +34,10 @@ struct DecodePlan {
     std::size_t error_index = 0;
     ErrorCode error = ErrorCode::Ok;
 
-    [[nodiscard]] bool ok() const noexcept { return error == ErrorCode::Ok; }
+    [[nodiscard]] constexpr bool ok() const noexcept { return error == ErrorCode::Ok; }
 };
 
-[[nodiscard]] inline DecodePlan make_decode_plan(std::string_view input,
+[[nodiscard]] inline constexpr DecodePlan make_decode_plan(std::string_view input,
                                                  DecodePadding padding) noexcept {
     DecodePlan plan{};
     const std::size_t n = input.size();
@@ -115,7 +115,7 @@ struct DecodePlan {
 inline constexpr std::array<std::int8_t, 256> kStdDecodeTable = make_decode_table('+', '/');
 inline constexpr std::array<std::int8_t, 256> kUrlDecodeTable = make_decode_table('-', '_');
 
-[[nodiscard]] inline const std::int8_t* decode_table(Alphabet alphabet) noexcept {
+[[nodiscard]] inline constexpr const std::int8_t* decode_table(Alphabet alphabet) noexcept {
     return alphabet == Alphabet::Standard ? kStdDecodeTable.data() : kUrlDecodeTable.data();
 }
 
@@ -124,11 +124,11 @@ inline constexpr char kStdEncodeTable[] =
 inline constexpr char kUrlEncodeTable[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-[[nodiscard]] inline const char* encode_table(Alphabet alphabet) noexcept {
+[[nodiscard]] inline constexpr const char* encode_table(Alphabet alphabet) noexcept {
     return alphabet == Alphabet::Standard ? kStdEncodeTable : kUrlEncodeTable;
 }
 
-[[nodiscard]] inline ErrorCode classify_invalid_byte(unsigned char byte) noexcept {
+[[nodiscard]] inline constexpr ErrorCode classify_invalid_byte(unsigned char byte) noexcept {
     return byte == static_cast<unsigned char>('=') ? ErrorCode::InvalidPadding
                                                      : ErrorCode::InvalidCharacter;
 }
