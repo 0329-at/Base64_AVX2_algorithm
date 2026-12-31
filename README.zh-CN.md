@@ -249,17 +249,17 @@ ctest --test-dir build --output-on-failure
 
 - 零外部依赖的测试套件包含 **95 个测试、5,133,482 项检查**，通常在 10 秒内完成；覆盖 RFC 4648 向量、全部字节值、穷举长度与块边界、双字母表、全部填充策略、canonical、错误码/位置/优先级、缓冲区哨兵、独立 Python 生成向量、大输入 SHA-256 摘要、输入/输出前后 OS guard page、差分模糊与变异测试。
 - CTest 运行两项测试：上述测试套件，以及编译门槛测试——它会以未启用 AVX2 选项的方式调用当前配置的编译器，并要求出现预期的编译失败信息。CI（`.github/workflows/ci.yml`）覆盖 Linux 上的 GCC 与 Clang、macOS x86-64 上的 AppleClang、Windows 上的 MSVC，以及 Linux 上通过 xmake 构建的 GCC；Linux GCC 任务还会验证安装包与 FetchContent 的消费流程。
-- 以下为开发机（i7-4700MQ Haswell、GCC 16.2、共享运行环境、Standard 字母表、best-of-30）上的参考测量值，缓冲区 API 吞吐为：
+- 以下参考测量通过 [Compiler Explorer](https://godbolt.org/) 执行服务完成（Intel Xeon Platinum 8488C、2 vCPU 共享沙箱、GCC 16.2、`-O3 -DNDEBUG -mavx2 -std=c++20`、Standard 字母表、6 轮独立运行 × 5 样本累计的 best-of-30），缓冲区 API 吞吐为：
 
 | 输入 | `encode_into` | `decode_into` |
 |---|---:|---:|
-| 64 B | 2699 MiB/s | 2076 MiB/s |
-| 1 KiB | 10850 MiB/s | 7866 MiB/s |
-| 64 KiB | 11805 MiB/s | 9494 MiB/s |
-| 1 MiB | 8882 MiB/s | 9145 MiB/s |
-| 8 MiB | 4638 MiB/s | 5171 MiB/s |
+| 64 B | 5233 MiB/s | 3161 MiB/s |
+| 1 KiB | 16274 MiB/s | 12653 MiB/s |
+| 64 KiB | 17723 MiB/s | 15769 MiB/s |
+| 1 MiB | 14827 MiB/s | 13716 MiB/s |
+| 8 MiB | 9791 MiB/s | 12207 MiB/s |
 
-吞吐量取决于 CPU、编译器、输入大小与系统负载，这些数值仅供参考。
+共享执行实例存在噪声，因此若干单元格的六轮中位数低于表中数值；表格沿用此前的 best-of-30 口径。Compiler Explorer 是共享且异构的执行服务（执行宿主会在不同 Xeon 与 EPYC 型号之间变化）；吞吐量取决于 CPU、编译器、输入大小与系统负载，这些数值仅供参考。
 
 ## 实现与安全保证
 

@@ -249,17 +249,17 @@ ctest --test-dir build --output-on-failure
 
 - The self-contained suite has **95 tests, 5,133,482 checks** and typically finishes in under 10 seconds. It covers RFC 4648 vectors, every byte value, exhaustive lengths and block boundaries, both alphabets, all padding policies, canonical handling, error codes/indices/precedence, buffer sentinel guards, independent Python-generated vectors, large-input SHA-256 digests, front-and-tail OS guard pages, differential fuzzing and mutation tests.
 - CTest runs two tests: the suite above and a compile gate that invokes the configured compiler without AVX2 flags and requires the descriptive failure. CI (`.github/workflows/ci.yml`) covers GCC and Clang on Linux, AppleClang on macOS x86-64, MSVC on Windows and GCC with xmake on Linux; the Linux GCC job also verifies installed-package and FetchContent consumption.
-- Reference measurements on the development machine (i7-4700MQ Haswell, GCC 16.2, shared runner, Standard alphabet, best-of-30), buffer API throughput was:
+- Reference measurements via the [Compiler Explorer](https://godbolt.org/) execution service (Intel Xeon Platinum 8488C, 2 vCPU shared sandbox, GCC 16.2, `-O3 -DNDEBUG -mavx2 -std=c++20`, Standard alphabet, best-of-30 across six independent runs of five samples), buffer API throughput was:
 
 | Input | `encode_into` | `decode_into` |
 |---|---:|---:|
-| 64 B | 2699 MiB/s | 2076 MiB/s |
-| 1 KiB | 10850 MiB/s | 7866 MiB/s |
-| 64 KiB | 11805 MiB/s | 9494 MiB/s |
-| 1 MiB | 8882 MiB/s | 9145 MiB/s |
-| 8 MiB | 4638 MiB/s | 5171 MiB/s |
+| 64 B | 5233 MiB/s | 3161 MiB/s |
+| 1 KiB | 16274 MiB/s | 12653 MiB/s |
+| 64 KiB | 17723 MiB/s | 15769 MiB/s |
+| 1 MiB | 14827 MiB/s | 13716 MiB/s |
+| 8 MiB | 9791 MiB/s | 12207 MiB/s |
 
-Throughput depends on CPU, compiler, input size and system load; these values are indicative only.
+The median of the six per-run medians is lower in several cells because shared executors are noisy; the table keeps the earlier best-of-30 convention. Compiler Explorer is a shared, heterogeneous execution service (executor hosts vary between Xeon and EPYC models); throughput depends on CPU, compiler, input size and system load, and these values are indicative only.
 
 ## Implementation and safety
 
