@@ -266,6 +266,15 @@ inline void store_exact(char* dst, __m256i packed) noexcept {
     std::memcpy(dst + 20, &last, sizeof(last));
 }
 
+// Writes exactly six bytes: the decoded result of two full Base64 quads.
+inline void store_six_exact(char* dst, __m256i packed) noexcept {
+    const __m128i low = _mm256_castsi256_si128(packed);
+    const std::uint32_t first = static_cast<std::uint32_t>(_mm_cvtsi128_si32(low));
+    std::memcpy(dst, &first, sizeof(first));
+    const std::uint16_t last = static_cast<std::uint16_t>(_mm_extract_epi16(low, 2));
+    std::memcpy(dst + 4, &last, sizeof(last));
+}
+
 // 12-byte tail helpers for a 16-character block. Callers use the 16-byte store
 // only when four or more decoded bytes follow and will overwrite the padding.
 inline void store_twelve_overlap(char* dst, __m256i packed) noexcept {
@@ -283,8 +292,8 @@ template <Alphabet A, bool Write>
 [[nodiscard]] DecodeResult decode_avx2_impl([[maybe_unused]] char* output,
                                             [[maybe_unused]] std::size_t capacity,
                                             std::string_view input,
-                                            const DecodeOptions& options) noexcept {
-    const DecodePlan plan = make_decode_plan(input, options.padding);
+                                            const DecodeOptions& options,
+                                            const DecodePlan& plan) noexcept {
     if (!plan.ok()) {
         DecodeResult result{};
         result.error = plan.error;
@@ -294,7 +303,8 @@ template <Alphabet A, bool Write>
 
     if constexpr (Write) {
         if (plan.output_size > capacity) {
-            const DecodeResult validation = decode_avx2_impl<A, false>(nullptr, 0, input, options);
+            const DecodeResult validation =
+                decode_avx2_impl<A, false>(nullptr, 0, input, options, plan);
             if (!validation.ok()) return validation;
             DecodeResult result{};
             result.required = plan.output_size;
@@ -308,99 +318,113 @@ template <Alphabet A, bool Write>
     const std::size_t data_len = plan.data_len;
     std::size_t pos = 0;
 
-    if (data_len >= 32) {
+    if (data_len >= 8) {
         const __m256i delta_asso = load_table(kHashDeltaAsso);
         const __m256i check_asso = load_table(A == Alphabet::Standard ? kStdCheckAsso : kUrlCheckAsso);
         const __m256i delta_values = load_table(A == Alphabet::Standard ? kStdDeltaValues : kUrlDeltaValues);
         const __m256i check_values = load_table(A == Alphabet::Standard ? kStdCheckValues : kUrlCheckValues);
 
-        // 128 characters (four independent blocks) per iteration. Validation
-        // and 6-bit mapping are fused via a hash lookup; only mapped vectors
-        // stay live across the single combined error branch.
-        while (pos + 128 <= data_len) {
-            int e0 = 0;
-            int e1 = 0;
-            int e2 = 0;
-            int e3 = 0;
-            const __m256i v0 = hash_decode_values<A>(src + pos, delta_asso, check_asso, delta_values, check_values, e0);
-            const __m256i v1 = hash_decode_values<A>(src + pos + 32, delta_asso, check_asso, delta_values, check_values, e1);
-            const __m256i v2 = hash_decode_values<A>(src + pos + 64, delta_asso, check_asso, delta_values, check_values, e2);
-            const __m256i v3 = hash_decode_values<A>(src + pos + 96, delta_asso, check_asso, delta_values, check_values, e3);
-            if ((e0 | e1 | e2 | e3) != 0) break;
-            if constexpr (Write) {
-                const std::size_t out_pos = (pos / 4) * 3;
-                const __m256i p0 = decode_pack(v0);
-                const __m256i p1 = decode_pack(v1);
-                store_overlap(output + out_pos, p0);
-                store_overlap(output + out_pos + 24, p1);
-                const __m256i p2 = decode_pack(v2);
-                const __m256i p3 = decode_pack(v3);
-                store_overlap(output + out_pos + 48, p2);
-                if (out_pos + 100 <= plan.output_size) {
-                    store_overlap(output + out_pos + 72, p3);
-                } else {
-                    store_exact(output + out_pos + 72, p3);
-                }
-            }
-            pos += 128;
-        }
-
-        while (pos + 64 <= data_len) {
-            int e0 = 0;
-            int e1 = 0;
-            const __m256i v0 = hash_decode_values<A>(src + pos, delta_asso, check_asso, delta_values, check_values, e0);
-            const __m256i v1 = hash_decode_values<A>(src + pos + 32, delta_asso, check_asso, delta_values, check_values, e1);
-            if ((e0 | e1) != 0) break;
-            if constexpr (Write) {
-                const __m256i p0 = decode_pack(v0);
-                const __m256i p1 = decode_pack(v1);
-                const std::size_t out_pos = (pos / 4) * 3;
-                store_overlap(output + out_pos, p0);
-                if (out_pos + 52 <= plan.output_size) {
+        if (data_len >= 32) {
+            // 128 characters (four independent blocks) per iteration. Validation
+            // and 6-bit mapping are fused via a hash lookup; only mapped vectors
+            // stay live across the single combined error branch.
+            while (pos + 128 <= data_len) {
+                int e0 = 0;
+                int e1 = 0;
+                int e2 = 0;
+                int e3 = 0;
+                const __m256i v0 = hash_decode_values<A>(src + pos, delta_asso, check_asso, delta_values, check_values, e0);
+                const __m256i v1 = hash_decode_values<A>(src + pos + 32, delta_asso, check_asso, delta_values, check_values, e1);
+                const __m256i v2 = hash_decode_values<A>(src + pos + 64, delta_asso, check_asso, delta_values, check_values, e2);
+                const __m256i v3 = hash_decode_values<A>(src + pos + 96, delta_asso, check_asso, delta_values, check_values, e3);
+                if ((e0 | e1 | e2 | e3) != 0) break;
+                if constexpr (Write) {
+                    const std::size_t out_pos = (pos / 4) * 3;
+                    const __m256i p0 = decode_pack(v0);
+                    const __m256i p1 = decode_pack(v1);
+                    store_overlap(output + out_pos, p0);
                     store_overlap(output + out_pos + 24, p1);
-                } else {
-                    store_exact(output + out_pos + 24, p1);
+                    const __m256i p2 = decode_pack(v2);
+                    const __m256i p3 = decode_pack(v3);
+                    store_overlap(output + out_pos + 48, p2);
+                    if (out_pos + 100 <= plan.output_size) {
+                        store_overlap(output + out_pos + 72, p3);
+                    } else {
+                        store_exact(output + out_pos + 72, p3);
+                    }
                 }
+                pos += 128;
             }
-            pos += 64;
+
+            while (pos + 64 <= data_len) {
+                int e0 = 0;
+                int e1 = 0;
+                const __m256i v0 = hash_decode_values<A>(src + pos, delta_asso, check_asso, delta_values, check_values, e0);
+                const __m256i v1 = hash_decode_values<A>(src + pos + 32, delta_asso, check_asso, delta_values, check_values, e1);
+                if ((e0 | e1) != 0) break;
+                if constexpr (Write) {
+                    const __m256i p0 = decode_pack(v0);
+                    const __m256i p1 = decode_pack(v1);
+                    const std::size_t out_pos = (pos / 4) * 3;
+                    store_overlap(output + out_pos, p0);
+                    if (out_pos + 52 <= plan.output_size) {
+                        store_overlap(output + out_pos + 24, p1);
+                    } else {
+                        store_exact(output + out_pos + 24, p1);
+                    }
+                }
+                pos += 64;
+            }
+
+            while (pos + 32 <= data_len) {
+                int e = 0;
+                const __m256i v = hash_decode_values<A>(src + pos, delta_asso, check_asso, delta_values, check_values, e);
+                if (e != 0) break;
+                if constexpr (Write) {
+                    const __m256i p = decode_pack(v);
+                    const std::size_t out_pos = (pos / 4) * 3;
+                    if (out_pos + 28 <= plan.output_size) {
+                        store_overlap(output + out_pos, p);
+                    } else {
+                        store_exact(output + out_pos, p);
+                    }
+                }
+                pos += 32;
+            }
         }
 
-        while (pos + 32 <= data_len) {
-            int e = 0;
-            const __m256i v = hash_decode_values<A>(src + pos, delta_asso, check_asso, delta_values, check_values, e);
-            if (e != 0) break;
-            if constexpr (Write) {
-                const __m256i p = decode_pack(v);
-                const std::size_t out_pos = (pos / 4) * 3;
-                if (out_pos + 28 <= plan.output_size) {
-                    store_overlap(output + out_pos, p);
-                } else {
-                    store_exact(output + out_pos, p);
+        if (data_len - pos >= 16) {
+            int error = 0;
+            const __m256i values = hash_decode_values_16(
+                src + pos, delta_asso, check_asso, delta_values, check_values, error);
+            if (error == 0) {
+                if constexpr (Write) {
+                    const __m256i packed = decode_pack(values);
+                    const std::size_t out_pos = (pos / 4) * 3;
+                    if (out_pos + 16 <= plan.output_size) {
+                        store_twelve_overlap(output + out_pos, packed);
+                    } else {
+                        store_twelve_exact(output + out_pos, packed);
+                    }
                 }
+                pos += 16;
             }
-            pos += 32;
         }
-    }
 
-    if (data_len - pos >= 16) {
-        const __m256i delta_asso = load_table(kHashDeltaAsso);
-        const __m256i check_asso = load_table(A == Alphabet::Standard ? kStdCheckAsso : kUrlCheckAsso);
-        const __m256i delta_values = load_table(A == Alphabet::Standard ? kStdDeltaValues : kUrlDeltaValues);
-        const __m256i check_values = load_table(A == Alphabet::Standard ? kStdCheckValues : kUrlCheckValues);
-        int error = 0;
-        const __m256i values = hash_decode_values_16(
-            src + pos, delta_asso, check_asso, delta_values, check_values, error);
-        if (error == 0) {
-            if constexpr (Write) {
-                const __m256i packed = decode_pack(values);
-                const std::size_t out_pos = (pos / 4) * 3;
-                if (out_pos + 16 <= plan.output_size) {
-                    store_twelve_overlap(output + out_pos, packed);
-                } else {
-                    store_twelve_exact(output + out_pos, packed);
+        if (data_len - pos >= 8) {
+            // Decode two full quads with the same hash lookup. The load is
+            // exactly eight bytes; error bits from lanes 8..15 are ignored.
+            const __m256i in = _mm256_zextsi128_si256(
+                _mm_loadl_epi64(reinterpret_cast<const __m128i*>(src + pos)));
+            int raw_error = 0;
+            const __m256i values = hash_decode_register(
+                in, delta_asso, check_asso, delta_values, check_values, raw_error);
+            if ((raw_error & 0xFF) == 0) {
+                if constexpr (Write) {
+                    store_six_exact(output + (pos / 4) * 3, decode_pack(values));
                 }
+                pos += 8;
             }
-            pos += 16;
         }
     }
 
@@ -416,19 +440,31 @@ std::size_t encode_avx2(std::span<char> output, std::string_view input,
     return encode_avx2_impl<Alphabet::UrlSafe>(output, input, options);
 }
 
+template <bool Write>
+[[nodiscard]] DecodeResult decode_avx2_dispatch(char* output, std::size_t capacity,
+                                                std::string_view input,
+                                                const DecodeOptions& options,
+                                                const DecodePlan& plan) noexcept {
+    if (options.alphabet == Alphabet::Standard) {
+        return decode_avx2_impl<Alphabet::Standard, Write>(output, capacity, input, options, plan);
+    }
+    return decode_avx2_impl<Alphabet::UrlSafe, Write>(output, capacity, input, options, plan);
+}
+
 DecodeResult decode_avx2(char* output, std::size_t capacity, std::string_view input,
                          const DecodeOptions& options) noexcept {
-    if (options.alphabet == Alphabet::Standard) {
-        return decode_avx2_impl<Alphabet::Standard, true>(output, capacity, input, options);
-    }
-    return decode_avx2_impl<Alphabet::UrlSafe, true>(output, capacity, input, options);
+    const DecodePlan plan = make_decode_plan(input, options.padding);
+    return decode_avx2_dispatch<true>(output, capacity, input, options, plan);
+}
+
+DecodeResult decode_avx2_with_plan(char* output, std::size_t capacity, std::string_view input,
+                                   const DecodeOptions& options, const DecodePlan& plan) noexcept {
+    return decode_avx2_dispatch<true>(output, capacity, input, options, plan);
 }
 
 DecodeResult validate_avx2(std::string_view input, const DecodeOptions& options) noexcept {
-    if (options.alphabet == Alphabet::Standard) {
-        return decode_avx2_impl<Alphabet::Standard, false>(nullptr, 0, input, options);
-    }
-    return decode_avx2_impl<Alphabet::UrlSafe, false>(nullptr, 0, input, options);
+    const DecodePlan plan = make_decode_plan(input, options.padding);
+    return decode_avx2_dispatch<false>(nullptr, 0, input, options, plan);
 }
 
 } // namespace base64_avx2::detail

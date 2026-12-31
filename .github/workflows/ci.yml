@@ -122,3 +122,40 @@ jobs:
         run: xmake build -y
       - name: Test
         run: xmake test
+  windows-xmake:
+    name: Windows / MSVC / xmake
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Setup MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Configure
+        run: xmake f --toolchain=msvc -m release -y
+      - name: Build
+        run: xmake build -y
+      - name: Test
+        run: xmake test
+
+  macos-xmake:
+    name: macOS / AppleClang / xmake
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Configure
+        run: xmake f -m release -y
+      - name: Build
+        run: xmake build -y
+      - name: Test
+        run: xmake test

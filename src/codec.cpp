@@ -107,7 +107,7 @@ std::string decode(std::string_view input, DecodeOptions options) {
 
     std::string output(plan.output_size, '\0');
     const detail::DecodeResult result =
-        detail::decode_avx2(output.data(), output.size(), input, options);
+        detail::decode_avx2_with_plan(output.data(), output.size(), input, options, plan);
     if (!result.ok()) throw_decode_error(result, input, options, output.size());
     output.resize(result.written);
     return output;

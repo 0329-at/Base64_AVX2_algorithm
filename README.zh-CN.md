@@ -9,9 +9,9 @@
 
 ## 环境要求
 
-- x86-64 CPU 且支持 AVX2，操作系统或虚拟机已启用 YMM 状态；在不支持 AVX2 的 CPU 上会触发非法指令。不要添加 `-march=native`。
-- C++20 编译器：CMake 支持 GCC、Clang、AppleClang 与 MSVC；附带的 xmake 脚本支持 GCC、Clang 与 MinGW。
-- CMake 3.20+（或 xmake）。
+- x86-64 CPU 且支持 AVX2，操作系统或虚拟机已启用 YMM 状态；应用保证运行环境满足这一要求（库内没有运行时 CPU 检测，也没有标量回退）。CMake 与 xmake 会检测编译器对 AVX2 的支持，并将相应编译选项仅应用于库目标；手动编译需自行提供该选项。
+- C++20 编译器：CMake 与 xmake 均支持 GCC、Clang、AppleClang、MSVC 与 MinGW；两个构建系统都会在配置阶段校验编译器的 AVX2 支持。
+- CMake 3.20+ 或 xmake。
 
 ## 快速开始
 
@@ -47,7 +47,7 @@ target_link_libraries(my_app PRIVATE base64_avx2::base64_avx2)
 
 ### 手动编译与 xmake
 
-库源码需要用 AVX2 编译；应用源码不需要 AVX2 选项：
+库源码需要用 AVX2 编译；应用源码不需要 AVX2 选项。手动编译需自行传入 AVX2 选项，并由应用保证运行于支持 AVX2 的 CPU：
 
 ```bash
 c++ -std=c++20 -O2 -mavx2 -I include -c src/codec.cpp src/avx2.cpp
@@ -55,14 +55,14 @@ ar rcs libbase64_avx2.a codec.o avx2.o
 c++ -std=c++20 -O2 -I include app.cpp libbase64_avx2.a -o app
 ```
 
-使用 xmake（GCC/Clang/MinGW；MSVC 请使用 CMake）：
+使用 xmake（GCC、Clang、AppleClang、MSVC 与 MinGW）：
 
 ```bash
 xmake f -m release -y
 xmake build
 ```
 
-Windows 下请在 MSYS2 MinGW 环境中运行 xmake；若自动检测失败，可追加 `--toolchain=mingw --sdk=<msys2-root>/ucrt64`。
+Windows 下，xmake 在 Visual Studio 环境中使用 MSVC，在 MSYS2 环境中使用 MinGW；若 MinGW 自动检测失败，可追加 `--toolchain=mingw --sdk=<msys2-root>/ucrt64`。
 
 ## 按场景使用
 
@@ -182,7 +182,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-CTest 运行零外部依赖的测试套件，以及验证必须启用 AVX2 代码生成的编译门槛测试。CI 覆盖 Linux 上的 GCC 与 Clang、macOS x86-64 上的 AppleClang、Windows 上的 MSVC，以及 Linux 上通过 xmake 构建的 GCC。
+CTest 运行零外部依赖的测试套件，以及验证必须启用 AVX2 代码生成的编译门槛测试。CI 覆盖 Linux 上的 GCC 与 Clang、macOS x86-64 上的 AppleClang、Windows 上的 MSVC，以及分别使用 GCC、AppleClang 与 MSVC 的 xmake 构建。
 
 ### 性能
 

@@ -24,6 +24,33 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
         "The library performs no runtime CPU detection and has no scalar fallback.")
 endif()
 
+# Let the build system verify that the compiler can generate AVX2 code. This
+# checks toolchain support at configure time; the application remains
+# responsible for running only on AVX2-capable CPUs.
+include(CheckCXXSourceCompiles)
+if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(BASE64_AVX2_AVX2_FLAG "/arch:AVX2")
+else()
+    set(BASE64_AVX2_AVX2_FLAG "-mavx2")
+endif()
+set(CMAKE_REQUIRED_FLAGS "${BASE64_AVX2_AVX2_FLAG}")
+check_cxx_source_compiles([=[
+#include <immintrin.h>
+int main() {
+    const __m256i values = _mm256_set1_epi8(42);
+    alignas(32) unsigned char bytes[32];
+    _mm256_store_si256(reinterpret_cast<__m256i*>(bytes), values);
+    return bytes[0] == 42 ? 0 : 1;
+}
+]=] BASE64_AVX2_COMPILER_SUPPORTS_AVX2)
+unset(CMAKE_REQUIRED_FLAGS)
+if(NOT BASE64_AVX2_COMPILER_SUPPORTS_AVX2)
+    message(FATAL_ERROR
+        "base64-avx2 requires a compiler with AVX2 code-generation support "
+        "(${BASE64_AVX2_AVX2_FLAG}).")
+endif()
+message(STATUS "base64-avx2: AVX2 compiler support verified (${BASE64_AVX2_AVX2_FLAG})")
+
 function(base64_avx2_set_warnings target)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
@@ -50,11 +77,7 @@ base64_avx2_configure_interface(base64_avx2)
 
 # AVX2 is a hard compile-time requirement. Only the library is built for AVX2;
 # consumers of the public header do not need to enable AVX2 for their own code.
-if(MSVC)
-    target_compile_options(base64_avx2 PRIVATE /arch:AVX2)
-else()
-    target_compile_options(base64_avx2 PRIVATE -mavx2)
-endif()
+target_compile_options(base64_avx2 PRIVATE ${BASE64_AVX2_AVX2_FLAG})
 
 if(BUILD_SHARED_LIBS)
     target_compile_definitions(base64_avx2

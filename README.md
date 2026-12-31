@@ -9,9 +9,9 @@ A strict, high-performance Base64 codec for C++20 on x86-64 AVX2. AVX2 is requir
 
 ## Requirements
 
-- x86-64 CPU with AVX2 and YMM state enabled by the OS or VM. On a CPU without AVX2 the process faults; do not add `-march=native`.
-- C++20 compiler: CMake supports GCC, Clang, AppleClang and MSVC; the bundled xmake script supports GCC, Clang and MinGW.
-- CMake 3.20+ (or xmake).
+- x86-64 CPU with AVX2 and YMM state enabled by the OS or VM; the application guarantees this at runtime (there is no runtime CPU detection or scalar fallback). CMake and xmake detect compiler support and pass the AVX2 flag to the library target; manual builds must supply the flag themselves.
+- C++20 compiler: GCC, Clang, AppleClang, MSVC and MinGW are supported by both CMake and xmake; both build systems verify AVX2 compiler support at configure time.
+- CMake 3.20+ or xmake.
 
 ## Quick start
 
@@ -47,7 +47,7 @@ Point CMake at the prefix with `-DCMAKE_PREFIX_PATH=/desired/prefix`. On Windows
 
 ### Manual and xmake
 
-Compile the library sources with AVX2; application sources need no AVX2 flags:
+Compile the library sources with AVX2; application sources need no AVX2 flags. Manual builds are responsible for passing the AVX2 flag and running on an AVX2-capable CPU:
 
 ```bash
 c++ -std=c++20 -O2 -mavx2 -I include -c src/codec.cpp src/avx2.cpp
@@ -55,14 +55,14 @@ ar rcs libbase64_avx2.a codec.o avx2.o
 c++ -std=c++20 -O2 -I include app.cpp libbase64_avx2.a -o app
 ```
 
-With xmake (GCC/Clang/MinGW; MSVC users should use CMake):
+With xmake (GCC, Clang, AppleClang, MSVC and MinGW):
 
 ```bash
 xmake f -m release -y
 xmake build
 ```
 
-On Windows, run xmake from an MSYS2 MinGW environment; add `--toolchain=mingw --sdk=<msys2-root>/ucrt64` if auto-detection fails.
+On Windows, xmake uses MSVC in a Visual Studio environment or MinGW in an MSYS2 environment; add `--toolchain=mingw --sdk=<msys2-root>/ucrt64` if MinGW auto-detection fails.
 
 ## Usage by scenario
 
@@ -182,7 +182,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-CTest runs the self-contained test suite and a compile-time gate that verifies AVX2 code generation is required. CI covers GCC and Clang on Linux, AppleClang on macOS x86-64, MSVC on Windows, and GCC via xmake on Linux.
+CTest runs the self-contained test suite and a compile-time gate that verifies AVX2 code generation is required. CI covers GCC and Clang on Linux, AppleClang on macOS x86-64, MSVC on Windows, and xmake with GCC, AppleClang and MSVC.
 
 ### Performance
 

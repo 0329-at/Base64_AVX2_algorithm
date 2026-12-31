@@ -1,8 +1,7 @@
 -- SPDX-License-Identifier: LicenseRef-MITNC-1.1
 -- Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
--- Companion build script for GCC, Clang and MinGW toolchains.
--- MSVC users should use CMake, which passes /arch:AVX2 to the library target.
+-- xmake build configuration for GCC, Clang, AppleClang, MSVC and MinGW.
 
 add_rules("mode.debug", "mode.release")
 
@@ -20,7 +19,19 @@ target("base64_avx2")
     add_includedirs("include", {public = true})
     add_headerfiles("include/base64_avx2.hpp")
     add_files("src/codec.cpp", "src/avx2.cpp")
-    add_cxflags("-mavx2")
+    on_config(function (target)
+        if not is_arch("x64", "x86_64") then
+            raise("base64-avx2 requires an x86-64 target")
+        end
+        local flag = "-mavx2"
+        if target:has_tool("cxx", "cl", "clang_cl") then
+            flag = "/arch:AVX2"
+        end
+        if not target:has_cxxflags(flag) then
+            raise("base64-avx2 requires a compiler with AVX2 code-generation support (" .. flag .. ")")
+        end
+        target:add("cxflags", flag)
+    end)
 
 if has_config("tests") then
     target("base64_avx2_tests")

@@ -276,6 +276,8 @@ template <bool Write>
 
 DecodeResult decode_avx2(char* output, std::size_t capacity, std::string_view input,
                          const DecodeOptions& options) noexcept;
+DecodeResult decode_avx2_with_plan(char* output, std::size_t capacity, std::string_view input,
+                                   const DecodeOptions& options, const DecodePlan& plan) noexcept;
 DecodeResult validate_avx2(std::string_view input, const DecodeOptions& options) noexcept;
 std::size_t encode_avx2(std::span<char> output, std::string_view input,
                         const EncodeOptions& options) noexcept;
