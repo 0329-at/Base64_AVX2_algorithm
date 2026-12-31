@@ -82,18 +82,6 @@ std::string encode(std::string_view input, EncodeOptions options) {
     return output;
 }
 
-std::size_t encode_into(std::span<char> output, std::string_view input,
-                        EncodeOptions options) {
-    const std::size_t required = encoded_size(input.size(), options.padded);
-    if (output.size() < required) {
-        throw Error(ErrorCode::OutputTooSmall, npos,
-                    "base64: output buffer too small (required " + to_string(required)
-                        + " bytes, got " + to_string(output.size()) + ")");
-    }
-    if (required == 0) return 0;
-    return detail::encode_avx2(output, input, options);
-}
-
 std::string decode(std::string_view input, DecodeOptions options) {
     if (input.empty()) return {};
 
@@ -113,16 +101,31 @@ std::string decode(std::string_view input, DecodeOptions options) {
     return output;
 }
 
-std::size_t decode_into(std::span<char> output, std::string_view input,
-                        DecodeOptions options) {
-    const detail::DecodeResult result =
-        detail::decode_avx2(output.data(), output.size(), input, options);
+namespace detail {
+
+std::size_t encode_into_runtime(std::span<char> output, std::string_view input,
+                                EncodeOptions options) {
+    const std::size_t required = encoded_size(input.size(), options.padded);
+    if (output.size() < required) {
+        throw Error(ErrorCode::OutputTooSmall, npos,
+                    "base64: output buffer too small (required " + to_string(required)
+                        + " bytes, got " + to_string(output.size()) + ")");
+    }
+    if (required == 0) return 0;
+    return encode_avx2(output, input, options);
+}
+
+std::size_t decode_into_runtime(std::span<char> output, std::string_view input,
+                                DecodeOptions options) {
+    const DecodeResult result = decode_avx2(output.data(), output.size(), input, options);
     if (!result.ok()) throw_decode_error(result, input, options, output.size());
     return result.written;
 }
 
-bool validate(std::string_view input, DecodeOptions options) noexcept {
-    return detail::validate_avx2(input, options).ok();
+bool validate_runtime(std::string_view input, DecodeOptions options) noexcept {
+    return validate_avx2(input, options).ok();
 }
+
+} // namespace detail
 
 } // namespace base64_avx2

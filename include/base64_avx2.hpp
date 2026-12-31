@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 #define BASE64_AVX2_VERSION_MAJOR 2
 #define BASE64_AVX2_VERSION_MINOR 0
@@ -91,23 +92,6 @@ private:
 /// Encode arbitrary bytes. Never fails for valid options; throws std::bad_alloc only.
 BASE64_AVX2_API std::string encode(std::string_view input, EncodeOptions options = {});
 
-/// Encode into a caller-provided buffer. Returns the number of characters written.
-/// Throws Error(OutputTooSmall) if output.size() < encoded_size(input.size(), options.padded).
-BASE64_AVX2_API std::size_t encode_into(std::span<char> output, std::string_view input,
-                                         EncodeOptions options = {});
-
-/// Decode and validate Base64. Throws Error on malformed input.
-BASE64_AVX2_API std::string decode(std::string_view input, DecodeOptions options = {});
-
-/// Decode into a caller-provided buffer. Returns the number of bytes written.
-/// The output buffer must not alias the input. On failure its contents are unspecified.
-/// Input errors take precedence over OutputTooSmall.
-BASE64_AVX2_API std::size_t decode_into(std::span<char> output, std::string_view input,
-                                         DecodeOptions options = {});
-
-/// Non-throwing validity check. Equivalent to whether decode() would succeed.
-BASE64_AVX2_API bool validate(std::string_view input, DecodeOptions options = {}) noexcept;
-
 /// Number of output characters for an input of input_size bytes.
 [[nodiscard]] inline constexpr std::size_t encoded_size(std::size_t input_size,
                                                          bool padded = true) noexcept {
@@ -123,5 +107,248 @@ BASE64_AVX2_API bool validate(std::string_view input, DecodeOptions options = {}
     return full * 3 + (rem == 2 ? 1 : rem == 3 ? 2 : 0);
 }
 
+namespace detail {
+
+BASE64_AVX2_API std::size_t encode_into_runtime(std::span<char> output, std::string_view input,
+                                                EncodeOptions options);
+BASE64_AVX2_API std::size_t decode_into_runtime(std::span<char> output, std::string_view input,
+                                                DecodeOptions options);
+BASE64_AVX2_API bool validate_runtime(std::string_view input, DecodeOptions options) noexcept;
+
+// Scalar evaluation used only while a call is being constant-evaluated. Runtime
+// calls always take the AVX2 implementation in the compiled library.
+struct ConstexprDecodePlan {
+    std::size_t data_len = 0;
+    std::size_t output_size = 0;
+    std::size_t error_index = 0;
+    ErrorCode error = ErrorCode::Ok;
+};
+
+[[nodiscard]] constexpr ConstexprDecodePlan constexpr_make_decode_plan(std::string_view input,
+                                                                      DecodePadding padding) noexcept {
+    ConstexprDecodePlan plan{};
+    const std::size_t n = input.size();
+    if (n == 0) return plan;
+
+    std::size_t trailing = 0;
+    for (std::size_t i = n; i > 0 && input[i - 1] == '='; --i) {
+        ++trailing;
+    }
+
+    auto fail = [&](ErrorCode code, std::size_t index) noexcept {
+        ConstexprDecodePlan bad{};
+        bad.error = code;
+        bad.error_index = index;
+        return bad;
+    };
+
+    switch (padding) {
+    case DecodePadding::Required:
+        if (n % 4 != 0) return fail(ErrorCode::InvalidLength, n);
+        if (trailing > 2) return fail(ErrorCode::InvalidPadding, n - trailing);
+        plan.data_len = n - trailing;
+        break;
+    case DecodePadding::Omitted:
+        if (n % 4 == 1) return fail(ErrorCode::InvalidLength, n);
+        plan.data_len = n;
+        break;
+    case DecodePadding::Optional:
+        if (trailing > 0) {
+            if (n % 4 != 0) return fail(ErrorCode::InvalidLength, n);
+            if (trailing > 2) return fail(ErrorCode::InvalidPadding, n - trailing);
+            plan.data_len = n - trailing;
+        } else {
+            if (n % 4 == 1) return fail(ErrorCode::InvalidLength, n);
+            plan.data_len = n;
+        }
+        break;
+    default:
+        return fail(ErrorCode::InvalidLength, n);
+    }
+
+    const std::size_t full = plan.data_len / 4;
+    const std::size_t rem = plan.data_len % 4;
+    if (rem == 1) return fail(ErrorCode::InvalidLength, n);
+    plan.output_size = full * 3 + (rem == 2 ? 1 : rem == 3 ? 2 : 0);
+    return plan;
+}
+
+[[nodiscard]] constexpr char constexpr_encode_char(unsigned value, Alphabet alphabet) noexcept {
+    if (value < 26) return static_cast<char>('A' + value);
+    if (value < 52) return static_cast<char>('a' + (value - 26));
+    if (value < 62) return static_cast<char>('0' + (value - 52));
+    if (value == 62) return alphabet == Alphabet::Standard ? '+' : '-';
+    return alphabet == Alphabet::Standard ? '/' : '_';
+}
+
+[[nodiscard]] constexpr int constexpr_decode_char(unsigned char byte, Alphabet alphabet) noexcept {
+    if (byte >= static_cast<unsigned char>('A') && byte <= static_cast<unsigned char>('Z')) {
+        return static_cast<int>(byte - static_cast<unsigned char>('A'));
+    }
+    if (byte >= static_cast<unsigned char>('a') && byte <= static_cast<unsigned char>('z')) {
+        return 26 + static_cast<int>(byte - static_cast<unsigned char>('a'));
+    }
+    if (byte >= static_cast<unsigned char>('0') && byte <= static_cast<unsigned char>('9')) {
+        return 52 + static_cast<int>(byte - static_cast<unsigned char>('0'));
+    }
+    if (alphabet == Alphabet::Standard) {
+        if (byte == static_cast<unsigned char>('+')) return 62;
+        if (byte == static_cast<unsigned char>('/')) return 63;
+    } else {
+        if (byte == static_cast<unsigned char>('-')) return 62;
+        if (byte == static_cast<unsigned char>('_')) return 63;
+    }
+    return -1;
+}
+
+struct ConstexprCheck {
+    ErrorCode error = ErrorCode::Ok;
+    std::size_t index = 0;
+};
+
+[[nodiscard]] constexpr ConstexprCheck constexpr_check_payload(
+    std::string_view input, const ConstexprDecodePlan& plan, const DecodeOptions& options) noexcept {
+    const std::size_t data_len = plan.data_len;
+    for (std::size_t i = 0; i < data_len; ++i) {
+        const unsigned char byte = static_cast<unsigned char>(input[i]);
+        if (constexpr_decode_char(byte, options.alphabet) < 0) {
+            return {byte == static_cast<unsigned char>('=') ? ErrorCode::InvalidPadding
+                                                             : ErrorCode::InvalidCharacter,
+                    i};
+        }
+    }
+    const std::size_t rem = data_len % 4;
+    if (options.canonical && rem != 0) {
+        const int last =
+            constexpr_decode_char(static_cast<unsigned char>(input[data_len - 1]), options.alphabet);
+        if (rem == 2 && (last & 0x0F) != 0) return {ErrorCode::NonCanonical, data_len - 1};
+        if (rem == 3 && (last & 0x03) != 0) return {ErrorCode::NonCanonical, data_len - 1};
+    }
+    return {};
+}
+
+[[nodiscard]] constexpr bool constexpr_validate(std::string_view input,
+                                                const DecodeOptions& options) noexcept {
+    const ConstexprDecodePlan plan = constexpr_make_decode_plan(input, options.padding);
+    if (plan.error != ErrorCode::Ok) return false;
+    return constexpr_check_payload(input, plan, options).error == ErrorCode::Ok;
+}
+
+[[nodiscard]] constexpr std::size_t constexpr_encode_into(std::span<char> output,
+                                                          std::string_view input,
+                                                          const EncodeOptions& options) {
+    const std::size_t required = encoded_size(input.size(), options.padded);
+    if (output.size() < required) {
+        throw Error(ErrorCode::OutputTooSmall, npos, "base64: output buffer too small");
+    }
+
+    std::size_t in = 0;
+    std::size_t out = 0;
+    while (in + 3 <= input.size()) {
+        const unsigned b0 = static_cast<unsigned char>(input[in]);
+        const unsigned b1 = static_cast<unsigned char>(input[in + 1]);
+        const unsigned b2 = static_cast<unsigned char>(input[in + 2]);
+        const unsigned triple = (b0 << 16) | (b1 << 8) | b2;
+        output[out++] = constexpr_encode_char((triple >> 18) & 0x3Fu, options.alphabet);
+        output[out++] = constexpr_encode_char((triple >> 12) & 0x3Fu, options.alphabet);
+        output[out++] = constexpr_encode_char((triple >> 6) & 0x3Fu, options.alphabet);
+        output[out++] = constexpr_encode_char(triple & 0x3Fu, options.alphabet);
+        in += 3;
+    }
+
+    const std::size_t rem = input.size() - in;
+    if (rem == 1) {
+        const unsigned b0 = static_cast<unsigned char>(input[in]);
+        output[out++] = constexpr_encode_char((b0 >> 2) & 0x3Fu, options.alphabet);
+        output[out++] = constexpr_encode_char((b0 & 0x03u) << 4, options.alphabet);
+        if (options.padded) {
+            output[out++] = '=';
+            output[out++] = '=';
+        }
+    } else if (rem == 2) {
+        const unsigned b0 = static_cast<unsigned char>(input[in]);
+        const unsigned b1 = static_cast<unsigned char>(input[in + 1]);
+        output[out++] = constexpr_encode_char((b0 >> 2) & 0x3Fu, options.alphabet);
+        output[out++] = constexpr_encode_char(((b0 & 0x03u) << 4) | (b1 >> 4), options.alphabet);
+        output[out++] = constexpr_encode_char((b1 & 0x0Fu) << 2, options.alphabet);
+        if (options.padded) output[out++] = '=';
+    }
+    return required;
+}
+
+[[nodiscard]] constexpr std::size_t constexpr_decode_into(std::span<char> output,
+                                                          std::string_view input,
+                                                          const DecodeOptions& options) {
+    const ConstexprDecodePlan plan = constexpr_make_decode_plan(input, options.padding);
+    if (plan.error != ErrorCode::Ok) {
+        throw Error(plan.error, plan.error_index, "base64: invalid input");
+    }
+    const ConstexprCheck check = constexpr_check_payload(input, plan, options);
+    if (check.error != ErrorCode::Ok) {
+        throw Error(check.error, check.index, "base64: invalid input");
+    }
+    if (output.size() < plan.output_size) {
+        throw Error(ErrorCode::OutputTooSmall, npos, "base64: output buffer too small");
+    }
+
+    const std::size_t data_len = plan.data_len;
+    std::size_t in = 0;
+    std::size_t out = 0;
+    while (in + 4 <= data_len) {
+        const int v0 = constexpr_decode_char(static_cast<unsigned char>(input[in]), options.alphabet);
+        const int v1 = constexpr_decode_char(static_cast<unsigned char>(input[in + 1]), options.alphabet);
+        const int v2 = constexpr_decode_char(static_cast<unsigned char>(input[in + 2]), options.alphabet);
+        const int v3 = constexpr_decode_char(static_cast<unsigned char>(input[in + 3]), options.alphabet);
+        output[out++] = static_cast<char>((v0 << 2) | (v1 >> 4));
+        output[out++] = static_cast<char>(((v1 & 0x0F) << 4) | (v2 >> 2));
+        output[out++] = static_cast<char>(((v2 & 0x03) << 6) | v3);
+        in += 4;
+    }
+    const std::size_t rem = data_len - in;
+    if (rem == 2) {
+        const int v0 = constexpr_decode_char(static_cast<unsigned char>(input[in]), options.alphabet);
+        const int v1 = constexpr_decode_char(static_cast<unsigned char>(input[in + 1]), options.alphabet);
+        output[out++] = static_cast<char>((v0 << 2) | (v1 >> 4));
+    } else if (rem == 3) {
+        const int v0 = constexpr_decode_char(static_cast<unsigned char>(input[in]), options.alphabet);
+        const int v1 = constexpr_decode_char(static_cast<unsigned char>(input[in + 1]), options.alphabet);
+        const int v2 = constexpr_decode_char(static_cast<unsigned char>(input[in + 2]), options.alphabet);
+        output[out++] = static_cast<char>((v0 << 2) | (v1 >> 4));
+        output[out++] = static_cast<char>(((v1 & 0x0F) << 4) | (v2 >> 2));
+    }
+    return plan.output_size;
+}
+
+} // namespace detail
+
+/// Encode into a caller-provided buffer. Returns the number of characters written.
+/// Throws Error(OutputTooSmall) if output.size() < encoded_size(input.size(), options.padded).
+/// Also usable in constant expressions with std::array/span buffers.
+constexpr std::size_t encode_into(std::span<char> output, std::string_view input,
+                                  EncodeOptions options = {}) {
+    if (std::is_constant_evaluated()) return detail::constexpr_encode_into(output, input, options);
+    return detail::encode_into_runtime(output, input, options);
+}
+
+/// Decode and validate Base64. Throws Error on malformed input.
+BASE64_AVX2_API std::string decode(std::string_view input, DecodeOptions options = {});
+
+
+/// Decode into a caller-provided buffer. Returns the number of bytes written.
+/// The output buffer must not alias the input. On failure its contents are unspecified.
+/// Input errors take precedence over OutputTooSmall.
+/// Also usable in constant expressions with std::array/span buffers.
+constexpr std::size_t decode_into(std::span<char> output, std::string_view input,
+                                  DecodeOptions options = {}) {
+    if (std::is_constant_evaluated()) return detail::constexpr_decode_into(output, input, options);
+    return detail::decode_into_runtime(output, input, options);
+}
+
+/// Non-throwing validity check. Equivalent to whether decode() would succeed.
+/// Also usable in constant expressions.
+constexpr bool validate(std::string_view input, DecodeOptions options = {}) noexcept {
+    if (std::is_constant_evaluated()) return detail::constexpr_validate(input, options);
+    return detail::validate_runtime(input, options);
+}
 
 } // namespace base64_avx2
