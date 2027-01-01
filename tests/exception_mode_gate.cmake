@@ -36,10 +36,22 @@ else()
     set(def_two -DBASE64_AVX2_NO_EXCEPTIONS=2)
 endif()
 
+# A direct cl.exe invocation outside a developer command prompt does not see
+# the standard-library include directories through INCLUDE. CMake already knows
+# the compiler's implicit include paths, so pass them explicitly for MSVC.
+set(msvc_include_flags)
+if(msvc AND DEFINED IMPLICIT_INCLUDE_DIRS)
+    foreach(dir IN LISTS IMPLICIT_INCLUDE_DIRS)
+        if(NOT "${dir}" STREQUAL "")
+            list(APPEND msvc_include_flags "/I${dir}")
+        endif()
+    endforeach()
+endif()
+
 function(run_probe name expect_success expected_pattern)
     if(msvc)
         set(command "${COMPILER}" /nologo /std:c++20 "/I${INCLUDE_DIR}" /c "${source}"
-            "/Fo${work}/${name}.obj" ${ARGN})
+            ${msvc_include_flags} "/Fo${work}/${name}.obj" ${ARGN})
     else()
         set(command "${COMPILER}" -std=c++20 "-I${INCLUDE_DIR}" -c "${source}"
             -o "${work}/${name}.o" ${ARGN})
