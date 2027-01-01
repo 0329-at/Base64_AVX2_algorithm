@@ -17,6 +17,13 @@ using enum base64_avx2::Alphabet;
 using enum base64_avx2::DecodePadding;
 using enum base64_avx2::ErrorCode;
 
+namespace {
+
+constexpr std::size_t kSizeMax = std::numeric_limits<std::size_t>::max();
+constexpr std::size_t kQuarter = kSizeMax / 4;
+
+} // namespace
+
 // encoded_size and decoded_size_max are constexpr in the public header.
 static_assert(base64_avx2::encoded_size(0, true) == 0);
 static_assert(base64_avx2::encoded_size(0, false) == 0);
@@ -45,6 +52,22 @@ static_assert(base64_avx2::decoded_size_max(7) == 5);
 static_assert(base64_avx2::decoded_size_max(8) == 6);
 static_assert(base64_avx2::decoded_size_max(1000000) == 750000);
 static_assert(base64_avx2::npos == static_cast<std::size_t>(-1));
+
+// Overflow saturates instead of wrapping. The boundary is exact for both
+// 32-bit and 64-bit size_t: 4 * (SIZE_MAX / 4) == SIZE_MAX - 3.
+static_assert(base64_avx2::encoded_size(kSizeMax, true) == kSizeMax);
+static_assert(base64_avx2::encoded_size(kSizeMax, false) == kSizeMax);
+static_assert(base64_avx2::encoded_size(kSizeMax - 1, true) == kSizeMax);
+static_assert(base64_avx2::encoded_size(kSizeMax - 1, false) == kSizeMax);
+static_assert(base64_avx2::encoded_size(kQuarter * 3, true) == kQuarter * 4);
+static_assert(base64_avx2::encoded_size(kQuarter * 3, false) == kQuarter * 4);
+static_assert(base64_avx2::encoded_size(kQuarter * 3 + 1, true) == kSizeMax);
+static_assert(base64_avx2::encoded_size(kQuarter * 3 + 1, false) == kSizeMax - 1);
+static_assert(base64_avx2::encoded_size(kQuarter * 3 + 2, true) == kSizeMax);
+static_assert(base64_avx2::encoded_size(kQuarter * 3 + 2, false) == kSizeMax);
+static_assert(base64_avx2::decoded_size_max(kSizeMax) == kQuarter * 3 + 2);
+static_assert(base64_avx2::decoded_size_max(kSizeMax - 1) == kQuarter * 3 + 1);
+static_assert(base64_avx2::decoded_size_max(kQuarter * 4) == kQuarter * 3);
 
 TEST(SizeQueries, EncodedSizeFormula) {
     for (std::size_t size = 0; size <= 5000; ++size) {
@@ -173,4 +196,24 @@ TEST(SizeQueries, DecodedSizeMaxBoundsEveryValidDecode) {
     EXPECT_EQ(base64_avx2::decoded_size_max(4), std::size_t{3});
     EXPECT_EQ(base64_avx2::decoded_size_max(8), std::size_t{6});
     EXPECT_EQ(base64_avx2::decoded_size_max(65536), std::size_t{49152});
+}
+TEST(SizeQueries, OverflowSaturatesAtSizeMax) {
+    EXPECT_EQ(base64_avx2::encoded_size(kSizeMax, true), kSizeMax);
+    EXPECT_EQ(base64_avx2::encoded_size(kSizeMax, false), kSizeMax);
+    EXPECT_EQ(base64_avx2::encoded_size(kSizeMax - 1, true), kSizeMax);
+    EXPECT_EQ(base64_avx2::encoded_size(kSizeMax - 1, false), kSizeMax);
+
+    const std::size_t lastExact = kQuarter * 3;
+    EXPECT_EQ(base64_avx2::encoded_size(lastExact, true), kQuarter * 4);
+    EXPECT_EQ(base64_avx2::encoded_size(lastExact, false), kQuarter * 4);
+    EXPECT_EQ(base64_avx2::encoded_size(lastExact + 1, true), kSizeMax);
+    EXPECT_EQ(base64_avx2::encoded_size(lastExact + 1, false), kSizeMax - 1);
+    EXPECT_EQ(base64_avx2::encoded_size(lastExact + 2, true), kSizeMax);
+    EXPECT_EQ(base64_avx2::encoded_size(lastExact + 2, false), kSizeMax);
+
+    // Decoding shrinks its input, so decoded_size_max cannot overflow; the
+    // upper bound still follows the same saturating contract defensively.
+    EXPECT_EQ(base64_avx2::decoded_size_max(kSizeMax), kQuarter * 3 + 2);
+    EXPECT_EQ(base64_avx2::decoded_size_max(kSizeMax - 1), kQuarter * 3 + 1);
+    EXPECT_LE(base64_avx2::decoded_size_max(kSizeMax), kSizeMax);
 }

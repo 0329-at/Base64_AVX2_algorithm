@@ -215,9 +215,6 @@ TEST(ApiConsistency, VersionConstantsAreTwoZeroZero) {
     EXPECT_EQ(base64_avx2::version_major, 2);
     EXPECT_EQ(base64_avx2::version_minor, 0);
     EXPECT_EQ(base64_avx2::version_patch, 0);
-    EXPECT_EQ(base64_avx2::version_major, BASE64_AVX2_VERSION_MAJOR);
-    EXPECT_EQ(base64_avx2::version_minor, BASE64_AVX2_VERSION_MINOR);
-    EXPECT_EQ(base64_avx2::version_patch, BASE64_AVX2_VERSION_PATCH);
     EXPECT_EQ(std::string(base64_avx2::version), std::string("2.0.0"));
     const std::string composed = std::to_string(base64_avx2::version_major) + "." +
                                  std::to_string(base64_avx2::version_minor) + "." +
@@ -300,4 +297,94 @@ TEST(ApiConsistency, InvalidPaddingEnumeratorIsRejectedDefensively) {
     EXPECT_EQ(base64_avx2::decode("AAAA", {Standard, Required, true}),
               testhelp::bytes({0x00, 0x00, 0x00}));
     EXPECT_EQ(base64_avx2::decode("Zg==", {Standard, Required, true}), std::string("f"));
+}
+TEST(ApiConsistency, InvalidAlphabetEnumeratorIsRejectedDefensively) {
+    const base64_avx2::Alphabet invalid_alphabet = static_cast<base64_avx2::Alphabet>(7);
+    const auto expect_invalid_alphabet = [](const testfw::ErrorReport& report,
+                                           const std::string& ctx) {
+        EXPECT_TRUE(report.threw) << ctx;
+        EXPECT_TRUE(report.is_base64_error) << ctx;
+        if (report.is_base64_error) {
+            EXPECT_EQ(static_cast<int>(report.code), static_cast<int>(InvalidAlphabet)) << ctx;
+            EXPECT_EQ(report.index, base64_avx2::npos) << ctx;
+            EXPECT_FALSE(report.message.empty()) << ctx;
+        }
+        EXPECT_TRUE(report.is_invalid_argument) << ctx;
+    };
+
+    const std::string inputs[] = {"", "A", "Zg==", "AAAA", "$AAA", "AB==", "A=AA",
+                                  "AAAA====", std::string(1, '\0')};
+    for (const base64_avx2::DecodePadding padding : testhelp::all_paddings()) {
+        for (const bool canonical : {true, false}) {
+            const base64_avx2::DecodeOptions options{invalid_alphabet, padding, canonical};
+            for (const std::string& input : inputs) {
+                const std::string ctx = testhelp::decode_context(invalid_alphabet, padding, canonical) +
+                                        " input=" + testfw::describe(input);
+                EXPECT_FALSE(base64_avx2::validate(input, options)) << ctx;
+
+                const testfw::ErrorReport decode_report = testfw::capture_error([&]() {
+                    base64_avx2::decode(input, options);
+                });
+                expect_invalid_alphabet(decode_report, ctx + " decode");
+
+                for (const std::size_t capacity : {std::size_t{0}, input.size() * 2 + 8}) {
+                    std::string buffer(capacity, '\xCD');
+                    const testfw::ErrorReport into_report = testfw::capture_error([&]() {
+                        base64_avx2::decode_into(std::span<char>(buffer.data(), buffer.size()),
+                                                 input, options);
+                    });
+                    const std::string cap_ctx = ctx + " capacity=" + std::to_string(capacity);
+                    expect_invalid_alphabet(into_report, cap_ctx + " decode_into");
+                    EXPECT_EQ(buffer, std::string(capacity, '\xCD')) << cap_ctx;
+                }
+            }
+        }
+    }
+
+    // The throwing encode entry points reject an unknown alphabet before any
+    // input or output-buffer check, including for empty input and zero capacity.
+    for (const bool padded : {true, false}) {
+        const base64_avx2::EncodeOptions options{invalid_alphabet, padded};
+        for (const std::string& input : inputs) {
+            const std::string ctx = testhelp::encode_context(invalid_alphabet, padded) +
+                                    " input=" + testfw::describe(input);
+            const testfw::ErrorReport encode_report = testfw::capture_error([&]() {
+                base64_avx2::encode(input, options);
+            });
+            expect_invalid_alphabet(encode_report, ctx + " encode");
+
+            const std::size_t capacities[] = {std::size_t{0},
+                                             base64_avx2::encoded_size(input.size(), padded),
+                                             std::size_t{64}};
+            for (const std::size_t capacity : capacities) {
+                std::string buffer(capacity, '\xCC');
+                const testfw::ErrorReport into_report = testfw::capture_error([&]() {
+                    base64_avx2::encode_into(std::span<char>(buffer.data(), buffer.size()), input,
+                                             options);
+                });
+                const std::string cap_ctx = ctx + " capacity=" + std::to_string(capacity);
+                expect_invalid_alphabet(into_report, cap_ctx + " encode_into");
+                EXPECT_EQ(buffer, std::string(capacity, '\xCC')) << cap_ctx;
+            }
+        }
+    }
+
+    // An unknown alphabet outranks malformed input and an unknown padding.
+    {
+        const base64_avx2::DecodeOptions options{
+            invalid_alphabet, static_cast<base64_avx2::DecodePadding>(7), true};
+        const testfw::ErrorReport report = testfw::capture_error([&]() {
+            base64_avx2::decode("$AAA", options);
+        });
+        expect_invalid_alphabet(report, "precedence");
+        EXPECT_FALSE(base64_avx2::validate("$AAA", options));
+    }
+
+    // The two documented alphabets remain accepted.
+    for (const base64_avx2::Alphabet alphabet : {Standard, UrlSafe}) {
+        EXPECT_TRUE(base64_avx2::validate("AAAA", {alphabet, Required, true}));
+        EXPECT_EQ(base64_avx2::decode("AAAA", {alphabet, Required, true}),
+                  testhelp::bytes({0x00, 0x00, 0x00}));
+        EXPECT_TRUE(base64_avx2::encode("", {alphabet, true}).empty());
+    }
 }

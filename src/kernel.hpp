@@ -86,14 +86,17 @@ struct DecodePlan {
         return fail(ErrorCode::InvalidLength, n);
     }
 
-    const std::size_t full = plan.data_len / 4;
     const std::size_t rem = plan.data_len % 4;
     if (rem == 1) {
         // Defensive: none of the branches above should produce this remainder.
         return fail(ErrorCode::InvalidLength, n);
     }
-    plan.output_size = full * 3 + (rem == 2 ? 1 : rem == 3 ? 2 : 0);
+    plan.output_size = decoded_size_max(plan.data_len);
     return plan;
+}
+
+[[nodiscard]] inline constexpr bool is_valid_alphabet(Alphabet alphabet) noexcept {
+    return alphabet == Alphabet::Standard || alphabet == Alphabet::UrlSafe;
 }
 
 [[nodiscard]] constexpr std::array<std::int8_t, 256> make_decode_table(char c62,

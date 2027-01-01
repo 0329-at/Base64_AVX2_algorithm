@@ -19,10 +19,13 @@
 #include <type_traits>
 #include <utility>
 
-// Version 2.0.0: public macros, inline constants and the version string agree.
-static_assert(BASE64_AVX2_VERSION_MAJOR == 2);
-static_assert(BASE64_AVX2_VERSION_MINOR == 0);
-static_assert(BASE64_AVX2_VERSION_PATCH == 0);
+// Version macros were removed; the inline constants are the only source.
+#if defined(BASE64_AVX2_VERSION_MAJOR) || defined(BASE64_AVX2_VERSION_MINOR) || \
+    defined(BASE64_AVX2_VERSION_PATCH)
+#  error "BASE64_AVX2_VERSION_* macros must not be defined by the public header"
+#endif
+
+// Version 2.0.0: inline constants and the version string agree.
 static_assert(base64_avx2::version_major == 2);
 static_assert(base64_avx2::version_minor == 0);
 static_assert(base64_avx2::version_patch == 0);
@@ -38,6 +41,13 @@ static_assert(!std::is_convertible_v<base64_avx2::DecodePadding, int>);
 static_assert(!std::is_convertible_v<base64_avx2::ErrorCode, int>);
 static_assert(static_cast<int>(base64_avx2::ErrorCode::Ok) !=
               static_cast<int>(base64_avx2::ErrorCode::OutputTooSmall));
+static_assert(static_cast<int>(base64_avx2::ErrorCode::Ok) == 0);
+static_assert(static_cast<int>(base64_avx2::ErrorCode::InvalidLength) == 1);
+static_assert(static_cast<int>(base64_avx2::ErrorCode::InvalidCharacter) == 2);
+static_assert(static_cast<int>(base64_avx2::ErrorCode::InvalidPadding) == 3);
+static_assert(static_cast<int>(base64_avx2::ErrorCode::NonCanonical) == 4);
+static_assert(static_cast<int>(base64_avx2::ErrorCode::OutputTooSmall) == 5);
+static_assert(static_cast<int>(base64_avx2::ErrorCode::InvalidAlphabet) == 6);
 
 // Error derives from std::invalid_argument and exposes noexcept accessors.
 static_assert(std::is_base_of_v<std::invalid_argument, base64_avx2::Error>);

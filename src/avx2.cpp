@@ -5,6 +5,7 @@
 
 #include <immintrin.h>
 
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 
@@ -437,7 +438,12 @@ std::size_t encode_avx2(std::span<char> output, std::string_view input,
     if (options.alphabet == Alphabet::Standard) {
         return encode_avx2_impl<Alphabet::Standard>(output, input, options);
     }
-    return encode_avx2_impl<Alphabet::UrlSafe>(output, input, options);
+    if (options.alphabet == Alphabet::UrlSafe) {
+        return encode_avx2_impl<Alphabet::UrlSafe>(output, input, options);
+    }
+    // The public API rejects unknown alphabets; never silently treat one as
+    // UrlSafe if an internal caller passes an invalid enumerator.
+    std::abort();
 }
 
 template <bool Write>
@@ -448,7 +454,13 @@ template <bool Write>
     if (options.alphabet == Alphabet::Standard) {
         return decode_avx2_impl<Alphabet::Standard, Write>(output, capacity, input, options, plan);
     }
-    return decode_avx2_impl<Alphabet::UrlSafe, Write>(output, capacity, input, options, plan);
+    if (options.alphabet == Alphabet::UrlSafe) {
+        return decode_avx2_impl<Alphabet::UrlSafe, Write>(output, capacity, input, options, plan);
+    }
+    DecodeResult result{};
+    result.error = ErrorCode::InvalidAlphabet;
+    result.error_index = npos;
+    return result;
 }
 
 DecodeResult decode_avx2(char* output, std::size_t capacity, std::string_view input,

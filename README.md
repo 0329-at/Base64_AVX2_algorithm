@@ -147,7 +147,7 @@ try {
 
 ## API overview
 
-All functions live in namespace `base64_avx2`, are stateless and thread-safe. `base64_avx2::version` is `"2.0.0"`.
+All functions live in namespace `base64_avx2`, are stateless and thread-safe. `version` is `"2.0.0"`; `version_major`, `version_minor`, and `version_patch` are inline constants, and the header defines no version macros.
 
 ```cpp
 enum class Alphabet { Standard, UrlSafe };
@@ -172,7 +172,8 @@ constexpr std::size_t decoded_size_max(std::size_t input_size) noexcept;
 - `Required` accepts padded input only; `Optional` accepts padded and unpadded input; `Omitted` rejects any `=`.
 - Alphabets are never auto-detected; whitespace and non-alphabet characters are rejected.
 - `canonical = true` rejects non-zero trailing bits; set it to `false` to accept them.
-- `encoded_size` is exact; `decoded_size_max` is a safe upper bound for a destination buffer.
+- Unknown enum values are rejected defensively: an invalid `Alphabet` yields `ErrorCode::InvalidAlphabet` with `index() == npos` (or `false` from `validate()`), even for empty input; an invalid `DecodePadding` is reported as `InvalidLength` at `input.size()` for non-empty input and ignored for empty input.
+- `encoded_size` is exact; `decoded_size_max` is a safe upper bound. Both saturate to `std::numeric_limits<std::size_t>::max()` if the mathematical result would overflow. `decoded_size_max` never exceeds `input_size`, so it cannot overflow; a saturated `encoded_size` must not be used as an allocation size.
 
 ## Build and test
 
@@ -182,7 +183,31 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-CTest runs the self-contained test suite and a compile-time gate that verifies AVX2 code generation is required. CI covers GCC and Clang on Linux, AppleClang on macOS x86-64, MSVC on Windows, and xmake with GCC, AppleClang and MSVC.
+CTest runs the self-contained test suite, the AVX2 compile gate, and an exception-mode gate that checks the public header rejects mismatched compiler flags. CI covers GCC and Clang on Linux, AppleClang on macOS x86-64, MSVC on Windows, and xmake with GCC, AppleClang and MSVC; it also verifies shared-library builds and installed consumers on Linux, macOS and Windows, ASan + UBSan tests, a 20-second libFuzzer run, and no-exception builds (CMake GCC/MSVC and xmake).
+
+### Exception modes
+
+Exceptions are enabled by default. Disable them with `-DBASE64_AVX2_ENABLE_EXCEPTIONS=OFF` (CMake) or `--exceptions=n` (xmake). The mode is part of the ABI contract: the library, every consumer, and every translation unit including the public header must agree. Mixing modes is undefined behavior. Both build systems publish the matching compile flag and `BASE64_AVX2_NO_EXCEPTIONS` definition to consumers, and the header rejects mismatched compiler settings with `#error`.
+
+With exceptions disabled, `encode`, `encode_into`, `decode`, and `decode_into` call `std::abort()` on any error (invalid options, malformed input, or an output buffer that is too small) instead of throwing. `validate()` remains non-throwing and available. The full exception-based test suite is replaced by a small smoke test plus the header exception-mode gate.
+
+For manual builds, pass `-fno-exceptions -DBASE64_AVX2_NO_EXCEPTIONS=1` (GCC/Clang) or `/EHs-c- /D_HAS_EXCEPTIONS=0 /DBASE64_AVX2_NO_EXCEPTIONS=1` (MSVC) consistently to the library and every consumer. With exceptions enabled (the default), consumers must compile with exceptions enabled; the header rejects disabled exceptions unless the library was built in no-exception mode.
+
+```bash
+cmake -S . -B build-noexcept -DCMAKE_BUILD_TYPE=Release -DBASE64_AVX2_ENABLE_EXCEPTIONS=OFF
+xmake f -m release --exceptions=n -y
+```
+
+### Fuzzing
+
+Building the fuzzer requires Clang with libFuzzer support, tests disabled, and exceptions enabled. The differential harness checks `validate`, `encode`, `decode`, and `decode_into` against the independent reference implementation, including error codes and positions; CI runs it for 20 seconds on every push.
+
+```bash
+cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DBASE64_AVX2_BUILD_TESTS=OFF -DBASE64_AVX2_BUILD_FUZZERS=ON
+cmake --build build-fuzz --target base64_avx2_fuzz_decode
+./build-fuzz/base64_avx2_fuzz_decode -max_total_time=60
+```
 
 ### Performance
 

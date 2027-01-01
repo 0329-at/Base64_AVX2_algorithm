@@ -12,6 +12,10 @@ else()
 endif()
 
 option(BASE64_AVX2_BUILD_TESTS "Build the self-contained test suite" ${BASE64_AVX2_TOP_LEVEL})
+option(BASE64_AVX2_ENABLE_EXCEPTIONS
+    "Enable C++ exceptions; OFF builds a no-exception library and propagates matching settings" ON)
+option(BASE64_AVX2_BUILD_FUZZERS
+    "Build Clang libFuzzer differential harnesses (requires BASE64_AVX2_BUILD_TESTS=OFF)" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +36,11 @@ if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     set(BASE64_AVX2_AVX2_FLAG "/arch:AVX2")
 else()
     set(BASE64_AVX2_AVX2_FLAG "-mavx2")
+endif()
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(BASE64_AVX2_MSVC_FRONTEND ON)
+else()
+    set(BASE64_AVX2_MSVC_FRONTEND OFF)
 endif()
 set(CMAKE_REQUIRED_FLAGS "${BASE64_AVX2_AVX2_FLAG}")
 check_cxx_source_compiles([=[
@@ -79,6 +88,21 @@ base64_avx2_configure_interface(base64_avx2)
 # consumers of the public header do not need to enable AVX2 for their own code.
 target_compile_options(base64_avx2 PRIVATE ${BASE64_AVX2_AVX2_FLAG})
 
+# Exception mode is part of the library/consumer contract. Mixing modes is
+# undefined behavior, so the target publishes the matching flags and macro to
+# consumers, and the public header rejects mismatches at compile time.
+if(BASE64_AVX2_ENABLE_EXCEPTIONS)
+    target_compile_definitions(base64_avx2 PUBLIC BASE64_AVX2_NO_EXCEPTIONS=0)
+else()
+    target_compile_definitions(base64_avx2 PUBLIC BASE64_AVX2_NO_EXCEPTIONS=1)
+    if(BASE64_AVX2_MSVC_FRONTEND)
+        target_compile_options(base64_avx2 PUBLIC /EHs-c-)
+        target_compile_definitions(base64_avx2 PUBLIC _HAS_EXCEPTIONS=0)
+    else()
+        target_compile_options(base64_avx2 PUBLIC -fno-exceptions)
+    endif()
+endif()
+
 if(BUILD_SHARED_LIBS)
     target_compile_definitions(base64_avx2
         PUBLIC BASE64_AVX2_SHARED=1
@@ -91,25 +115,83 @@ set_target_properties(base64_avx2 PROPERTIES
 
 if(BASE64_AVX2_BUILD_TESTS)
     enable_testing()
-    file(GLOB BASE64_AVX2_TEST_SOURCES CONFIGURE_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp")
-    if(BASE64_AVX2_TEST_SOURCES)
-        add_executable(base64_avx2_tests ${BASE64_AVX2_TEST_SOURCES})
-        base64_avx2_configure_interface(base64_avx2_tests)
-        target_include_directories(base64_avx2_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
-        target_link_libraries(base64_avx2_tests PRIVATE base64_avx2)
-        add_test(NAME base64_avx2_tests COMMAND base64_avx2_tests)
-        add_test(NAME base64_avx2_compile_gate
-            COMMAND ${CMAKE_COMMAND}
-                "-DCOMPILER=${CMAKE_CXX_COMPILER}"
-                "-DCOMPILER_ID=${CMAKE_CXX_COMPILER_ID}"
-                "-DFRONTEND=${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}"
-                "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/avx2.cpp"
-                "-DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include"
-                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_gate.cmake")
-        set_tests_properties(base64_avx2_compile_gate PROPERTIES TIMEOUT 120)
+    if(BASE64_AVX2_ENABLE_EXCEPTIONS)
+        file(GLOB BASE64_AVX2_TEST_SOURCES CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp")
+        if(BASE64_AVX2_TEST_SOURCES)
+            add_executable(base64_avx2_tests ${BASE64_AVX2_TEST_SOURCES})
+            base64_avx2_configure_interface(base64_avx2_tests)
+            target_include_directories(base64_avx2_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+            target_link_libraries(base64_avx2_tests PRIVATE base64_avx2)
+            add_test(NAME base64_avx2_tests COMMAND base64_avx2_tests)
+            add_test(NAME base64_avx2_compile_gate
+                COMMAND ${CMAKE_COMMAND}
+                    "-DCOMPILER=${CMAKE_CXX_COMPILER}"
+                    "-DCOMPILER_ID=${CMAKE_CXX_COMPILER_ID}"
+                    "-DFRONTEND=${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}"
+                    "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/avx2.cpp"
+                    "-DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compile_gate.cmake")
+            set_tests_properties(base64_avx2_compile_gate PROPERTIES TIMEOUT 120)
+        endif()
+    else()
+        add_executable(base64_avx2_no_exceptions_smoke
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/no_exceptions/smoke.cpp")
+        base64_avx2_configure_interface(base64_avx2_no_exceptions_smoke)
+        target_link_libraries(base64_avx2_no_exceptions_smoke PRIVATE base64_avx2)
+        add_test(NAME base64_avx2_no_exceptions_smoke
+            COMMAND base64_avx2_no_exceptions_smoke)
     endif()
+
+    if(BASE64_AVX2_ENABLE_EXCEPTIONS)
+        set(BASE64_AVX2_LIBRARY_NO_EXCEPTIONS OFF)
+    else()
+        set(BASE64_AVX2_LIBRARY_NO_EXCEPTIONS ON)
+    endif()
+    add_test(NAME base64_avx2_exception_mode_gate
+        COMMAND ${CMAKE_COMMAND}
+            "-DCOMPILER=${CMAKE_CXX_COMPILER}"
+            "-DCOMPILER_ID=${CMAKE_CXX_COMPILER_ID}"
+            "-DFRONTEND=${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}"
+            "-DINCLUDE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+            "-DLIBRARY_NO_EXCEPTIONS=${BASE64_AVX2_LIBRARY_NO_EXCEPTIONS}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/exception_mode_gate.cmake")
+    set_tests_properties(base64_avx2_exception_mode_gate PROPERTIES TIMEOUT 120)
+endif()
+
+if(BASE64_AVX2_BUILD_FUZZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(FATAL_ERROR
+            "BASE64_AVX2_BUILD_FUZZERS requires Clang with libFuzzer support "
+            "(found ${CMAKE_CXX_COMPILER_ID}).")
+    endif()
+    if(BASE64_AVX2_BUILD_TESTS)
+        message(FATAL_ERROR
+            "Set BASE64_AVX2_BUILD_TESTS=OFF when BASE64_AVX2_BUILD_FUZZERS=ON.")
+    endif()
+    if(NOT BASE64_AVX2_ENABLE_EXCEPTIONS)
+        message(FATAL_ERROR
+            "The differential fuzz harness requires exceptions; keep "
+            "BASE64_AVX2_ENABLE_EXCEPTIONS=ON.")
+    endif()
+    target_compile_options(base64_avx2 PRIVATE
+        -fsanitize=fuzzer-no-link,address,undefined
+        -fno-sanitize-recover=all
+        -fno-omit-frame-pointer)
+    add_executable(base64_avx2_fuzz_decode
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/fuzz_decode.cpp")
+    base64_avx2_configure_interface(base64_avx2_fuzz_decode)
+    target_include_directories(base64_avx2_fuzz_decode PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    target_link_libraries(base64_avx2_fuzz_decode PRIVATE base64_avx2)
+    target_compile_options(base64_avx2_fuzz_decode PRIVATE
+        -fsanitize=fuzzer,address,undefined
+        -fno-sanitize-recover=all
+        -fno-omit-frame-pointer)
+    target_link_options(base64_avx2_fuzz_decode PRIVATE
+        -fsanitize=fuzzer,address,undefined)
 endif()
 
 include(CMakePackageConfigHelpers)

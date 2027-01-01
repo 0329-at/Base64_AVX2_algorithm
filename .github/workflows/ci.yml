@@ -19,7 +19,7 @@ jobs:
   linux-gcc:
     name: Linux / GCC / CMake
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -48,6 +48,22 @@ jobs:
             -DFETCHCONTENT_SOURCE_DIR_BASE64_AVX2="$PWD"
           cmake --build build-fetchcontent
           ./build-fetchcontent/base64_avx2_fetchcontent_consumer
+      - name: Build and test shared library
+        run: |
+          cmake -S . -B build-shared -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+          cmake --build build-shared
+          ctest --test-dir build-shared --output-on-failure
+      - name: Install and consume shared package
+        run: |
+          cmake --install build-shared --prefix "$PWD/install-shared"
+          cmake -S examples/cmake-consumer -B build-consumer-shared -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/install-shared"
+          cmake --build build-consumer-shared
+          ./build-consumer-shared/base64_avx2_consumer
+          cmake -S examples/use-cases -B build-use-cases-shared -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/install-shared"
+          cmake --build build-use-cases-shared
+          ./build-use-cases-shared/base64_avx2_use_cases
 
   linux-clang:
     name: Linux / Clang / CMake
@@ -67,10 +83,74 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+  linux-sanitizers:
+    name: Linux / Clang / ASan + UBSan
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang and Ninja
+        run: sudo apt-get update && sudo apt-get install -y clang ninja-build
+      - name: Configure with sanitizers
+        run: |
+          cmake -S . -B build-sanitize -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+      - name: Build
+        run: cmake --build build-sanitize
+      - name: Test
+        run: ctest --test-dir build-sanitize --output-on-failure
+
+  linux-fuzz:
+    name: Linux / Clang / libFuzzer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CC: clang
+      CXX: clang++
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang and Ninja
+        run: sudo apt-get update && sudo apt-get install -y clang ninja-build
+      - name: Configure fuzz build
+        run: |
+          cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DBASE64_AVX2_BUILD_TESTS=OFF -DBASE64_AVX2_BUILD_FUZZERS=ON
+      - name: Build differential fuzz harness
+        run: cmake --build build-fuzz --target base64_avx2_fuzz_decode
+      - name: Fuzz for 20 seconds
+        run: ./build-fuzz/base64_avx2_fuzz_decode -max_total_time=20 -max_len=4096 -timeout=10 -print_final_stats=1
+
+  linux-no-exceptions:
+    name: Linux / GCC / no exceptions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure without exceptions
+        run: cmake -S . -B build-no-exceptions -G Ninja -DCMAKE_BUILD_TYPE=Release -DBASE64_AVX2_ENABLE_EXCEPTIONS=OFF
+      - name: Build
+        run: cmake --build build-no-exceptions
+      - name: Test
+        run: ctest --test-dir build-no-exceptions --output-on-failure
+      - name: Install and consume no-exception package
+        run: |
+          cmake --install build-no-exceptions --prefix "$PWD/install-no-exceptions"
+          cmake -S examples/cmake-consumer -B build-consumer-no-exceptions -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/install-no-exceptions"
+          cmake --build build-consumer-no-exceptions
+          ./build-consumer-no-exceptions/base64_avx2_consumer
+
   macos-appleclang:
     name: macOS / AppleClang / CMake
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -79,11 +159,25 @@ jobs:
         run: cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Build and test shared library
+        run: |
+          cmake -S . -B build-shared -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+          cmake --build build-shared --parallel
+          ctest --test-dir build-shared --output-on-failure
+      - name: Install and consume shared package
+        run: |
+          cmake --install build-shared --prefix "$PWD/install-shared"
+          cmake -S examples/cmake-consumer -B build-consumer-shared -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/install-shared"
+          cmake --build build-consumer-shared --parallel
+          ./build-consumer-shared/base64_avx2_consumer
+          cmake -S examples/use-cases -B build-use-cases-shared -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/install-shared"
+          cmake --build build-use-cases-shared --parallel
+          ./build-use-cases-shared/base64_avx2_use_cases
 
   windows-msvc:
     name: Windows / MSVC / CMake
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -105,6 +199,40 @@ jobs:
             -DCMAKE_PREFIX_PATH="$env:GITHUB_WORKSPACE/install"
           cmake --build build-use-cases --config Release
           & ".\build-use-cases\Release\base64_avx2_use_cases.exe"
+      - name: Build and test shared library
+        run: |
+          cmake -S . -B build-shared -A x64 -DBUILD_SHARED_LIBS=ON
+          cmake --build build-shared --config Release
+          ctest --test-dir build-shared -C Release --output-on-failure
+      - name: Install and consume shared package
+        run: |
+          cmake --install build-shared --config Release --prefix "$env:GITHUB_WORKSPACE/install-shared"
+          $env:PATH = "$env:GITHUB_WORKSPACE\install-shared\bin;$env:PATH"
+          cmake -S examples/cmake-consumer -B build-consumer-shared -A x64 -DCMAKE_PREFIX_PATH="$env:GITHUB_WORKSPACE/install-shared"
+          cmake --build build-consumer-shared --config Release
+          & ".\build-consumer-shared\Release\base64_avx2_consumer.exe"
+          cmake -S examples/use-cases -B build-use-cases-shared -A x64 -DCMAKE_PREFIX_PATH="$env:GITHUB_WORKSPACE/install-shared"
+          cmake --build build-use-cases-shared --config Release
+          & ".\build-use-cases-shared\Release\base64_avx2_use_cases.exe"
+
+  windows-no-exceptions:
+    name: Windows / MSVC / no exceptions
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure without exceptions
+        run: cmake -S . -B build-no-exceptions -A x64 -DBASE64_AVX2_ENABLE_EXCEPTIONS=OFF
+      - name: Build
+        run: cmake --build build-no-exceptions --config Release
+      - name: Test
+        run: ctest --test-dir build-no-exceptions -C Release --output-on-failure
+      - name: Install and consume no-exception package
+        run: |
+          cmake --install build-no-exceptions --config Release --prefix "$env:GITHUB_WORKSPACE/install-no-exceptions"
+          cmake -S examples/cmake-consumer -B build-consumer-no-exceptions -A x64 -DCMAKE_PREFIX_PATH="$env:GITHUB_WORKSPACE/install-no-exceptions"
+          cmake --build build-consumer-no-exceptions --config Release
+          & ".\build-consumer-no-exceptions\Release\base64_avx2_consumer.exe"
 
   linux-xmake:
     name: Linux / GCC / xmake
@@ -122,6 +250,12 @@ jobs:
         run: xmake build -y
       - name: Test
         run: xmake test
+      - name: Build and test without exceptions
+        run: |
+          xmake f -m release --exceptions=n -y
+          xmake build -y
+          xmake test
+
   windows-xmake:
     name: Windows / MSVC / xmake
     runs-on: windows-latest
@@ -142,6 +276,11 @@ jobs:
         run: xmake build -y
       - name: Test
         run: xmake test
+      - name: Build and test without exceptions
+        run: |
+          xmake f --toolchain=msvc -m release --exceptions=n -y
+          xmake build -y
+          xmake test
 
   macos-xmake:
     name: macOS / AppleClang / xmake
@@ -159,3 +298,8 @@ jobs:
         run: xmake build -y
       - name: Test
         run: xmake test
+      - name: Build and test without exceptions
+        run: |
+          xmake f -m release --exceptions=n -y
+          xmake build -y
+          xmake test

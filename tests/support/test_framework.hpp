@@ -64,6 +64,7 @@ inline const char* error_code_name(base64_avx2::ErrorCode code) {
     case base64_avx2::ErrorCode::InvalidPadding: return "InvalidPadding";
     case base64_avx2::ErrorCode::NonCanonical: return "NonCanonical";
     case base64_avx2::ErrorCode::OutputTooSmall: return "OutputTooSmall";
+    case base64_avx2::ErrorCode::InvalidAlphabet: return "InvalidAlphabet";
     }
     return "Unknown";
 }

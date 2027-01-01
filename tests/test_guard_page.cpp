@@ -3,16 +3,17 @@
 
 // Boundary protection tests.
 //
-// On Windows, GuardRegion can place data in two layouts:
-//   * Tail (default): [accessible pages ... data ends here] [PAGE_NOACCESS]
-//   * Front:          [PAGE_NOACCESS] [accessible pages ... data starts here]
-//                     [PAGE_NOACCESS]
+// On Windows and POSIX platforms (Linux and macOS), GuardRegion can place data
+// in two guarded layouts:
+//   * Tail (default): [accessible pages ... data ends here] [guard page]
+//   * Front:          [guard page] [accessible pages ... data starts here]
+//                     [guard page]
 // The layout places a guard page immediately adjacent to the edge under test:
 // any read past the input or write past the output span (in either direction)
-// terminates the process with an access violation, turning an out-of-bounds
-// access into a deterministic test failure. On other platforms the same API
-// falls back to 64-byte canary regions before and after the data (sentinel
-// writes are detected; OS-enforced guards are unavailable).
+// terminates the process with an access violation (Windows) or SIGSEGV (POSIX),
+// turning an out-of-bounds access into a deterministic test failure. Other
+// platforms fall back to 64-byte canary regions before and after the data
+// (sentinel writes are detected; OS-enforced guards are unavailable).
 
 #include "support/ref_base64.hpp"
 #include "support/test_framework.hpp"
@@ -28,6 +29,7 @@
 #include <vector>
 
 #if defined(_WIN32)
+#  define BASE64_AVX2_TEST_GUARD_WIN32 1
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
@@ -35,6 +37,13 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#elif defined(__unix__) || defined(__APPLE__)
+#  define BASE64_AVX2_TEST_GUARD_POSIX 1
+#  include <sys/mman.h>
+#  include <unistd.h>
+#  if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
+#    define MAP_ANONYMOUS MAP_ANON
+#  endif
 #endif
 
 using enum base64_avx2::Alphabet;
@@ -46,8 +55,8 @@ namespace {
 std::string zeros(std::size_t count) { return std::string(count, '\0'); }
 
 enum class GuardPlacement {
-    Tail,  // PAGE_NOACCESS immediately after the buffer end
-    Front, // PAGE_NOACCESS immediately before the buffer start, plus a back guard page
+    Tail,  // Guard page immediately after the buffer end
+    Front, // Guard page immediately before the buffer start, plus a back guard page
 };
 
 class GuardRegion {
@@ -55,7 +64,7 @@ public:
     explicit GuardRegion(std::size_t data_size,
                          [[maybe_unused]] GuardPlacement placement = GuardPlacement::Tail)
         : data_size_(data_size) {
-#if defined(_WIN32)
+#if defined(BASE64_AVX2_TEST_GUARD_WIN32)
         SYSTEM_INFO info{};
         GetSystemInfo(&info);
         const std::size_t page_size = static_cast<std::size_t>(info.dwPageSize);
@@ -97,6 +106,30 @@ public:
             }
             data_ = guard_page - data_size;
         }
+#elif defined(BASE64_AVX2_TEST_GUARD_POSIX)
+        const long page_size_raw = sysconf(_SC_PAGESIZE);
+        if (page_size_raw <= 0) return;
+        const std::size_t page_size = static_cast<std::size_t>(page_size_raw);
+        const std::size_t data_pages =
+            data_size == 0 ? 1 : (data_size + page_size - 1) / page_size;
+        const bool front = placement == GuardPlacement::Front;
+        const std::size_t total_bytes = (data_pages + (front ? 2 : 1)) * page_size;
+        void* const mapping = mmap(nullptr, total_bytes, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mapping == MAP_FAILED) return;
+        char* const base = static_cast<char*>(mapping);
+        char* const back_guard = base + (front ? data_pages + 1 : data_pages) * page_size;
+        if (front && mprotect(base, page_size, PROT_NONE) != 0) {
+            munmap(mapping, total_bytes);
+            return;
+        }
+        if (mprotect(back_guard, page_size, PROT_NONE) != 0) {
+            munmap(mapping, total_bytes);
+            return;
+        }
+        mapping_ = base;
+        mapping_bytes_ = total_bytes;
+        data_ = front ? base + page_size : back_guard - data_size;
 #else
         // Canary fallback: 64 bytes before and after the data region; both
         // placements use the same two-sided canaries.
@@ -107,8 +140,10 @@ public:
     }
 
     ~GuardRegion() {
-#if defined(_WIN32)
+#if defined(BASE64_AVX2_TEST_GUARD_WIN32)
         if (base_ != nullptr) VirtualFree(base_, 0, MEM_RELEASE);
+#elif defined(BASE64_AVX2_TEST_GUARD_POSIX)
+        if (mapping_ != nullptr) munmap(mapping_, mapping_bytes_);
 #endif
     }
 
@@ -136,10 +171,10 @@ public:
         }
     }
 
-    // Windows: violations fault in the OS; reaching this point means intact.
+    // Guard pages: violations fault in the OS; reaching this point means intact.
     // Fallback: verify both canary regions are unchanged.
     [[nodiscard]] bool guards_intact() const noexcept {
-#if defined(_WIN32)
+#if defined(BASE64_AVX2_TEST_GUARD_WIN32) || defined(BASE64_AVX2_TEST_GUARD_POSIX)
         return true;
 #else
         for (std::size_t i = 0; i < kCanaryBytes; ++i) {
@@ -153,13 +188,16 @@ public:
     }
 
 private:
-    static constexpr std::size_t kCanaryBytes = 64;
     char* data_ = nullptr;
     std::size_t data_size_ = 0;
     bool ok_ = false;
-#if defined(_WIN32)
+#if defined(BASE64_AVX2_TEST_GUARD_WIN32)
     char* base_ = nullptr;
+#elif defined(BASE64_AVX2_TEST_GUARD_POSIX)
+    char* mapping_ = nullptr;
+    std::size_t mapping_bytes_ = 0;
 #else
+    static constexpr std::size_t kCanaryBytes = 64;
     std::vector<char> storage_;
 #endif
 };
@@ -938,4 +976,3 @@ TEST(GuardPage, EncodeAndDecodeWithBothBuffersAtFrontPageBoundaries) {
         }
     }
 }
-

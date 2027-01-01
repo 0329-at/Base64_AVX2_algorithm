@@ -147,7 +147,7 @@ try {
 
 ## API 概览
 
-所有函数都在命名空间 `base64_avx2` 下，无状态且线程安全；`base64_avx2::version` 为 `"2.0.0"`。
+所有函数都在命名空间 `base64_avx2` 下，无状态且线程安全。`version` 为 `"2.0.0"`；`version_major`、`version_minor`、`version_patch` 都是 inline 常量，头文件不再定义版本宏。
 
 ```cpp
 enum class Alphabet { Standard, UrlSafe };
@@ -172,7 +172,8 @@ constexpr std::size_t decoded_size_max(std::size_t input_size) noexcept;
 - `Required` 只接受带 padding 的输入；`Optional` 两种形式都接受；`Omitted` 不接受任何 `=`。
 - 不会自动识别字母表；空白字符和字母表之外的字符一律拒绝。
 - `canonical = true` 时会拒绝非零的 trailing bits，设为 `false` 则接受。
-- `encoded_size` 返回精确长度；`decoded_size_max` 返回目标 buffer 的安全上界。
+- 越界的枚举值会被防御性拒绝：非法 `Alphabet` 返回 `ErrorCode::InvalidAlphabet`，`index()` 为 `npos`（`validate()` 返回 `false`），即使输入为空也一样；非法 `DecodePadding` 在非空输入上按 `InvalidLength` 报告、位置为 `input.size()`，空输入则保持原有行为。
+- `encoded_size` 返回精确长度，`decoded_size_max` 返回安全上界。若数学结果溢出，两者都会饱和到 `std::numeric_limits<std::size_t>::max()`。`decoded_size_max` 不会超过 `input_size`，因此实际不可能溢出；饱和后的 `encoded_size` 不能再拿来分配内存。
 
 ## 构建与测试
 
@@ -182,7 +183,31 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-CTest 会运行自包含测试套件，并额外跑一个 compile gate 测试：编译库源码时如果不启用 AVX2 代码生成，必须编译失败。CI 覆盖 Linux（GCC、Clang）、macOS x86-64（AppleClang）、Windows（MSVC），以及 xmake 侧的 GCC、AppleClang 和 MSVC 构建。
+CTest 会运行自包含测试套件、AVX2 compile gate，以及一个检查公共头文件能否拒绝异常模式不一致编译设置的 exception-mode gate。CI 覆盖 Linux（GCC、Clang）、macOS x86-64（AppleClang）、Windows（MSVC），以及 xmake 侧的 GCC、AppleClang 和 MSVC；此外还验证 Linux、macOS、Windows 上的动态库构建与安装后消费、ASan + UBSan 测试、20 秒的 libFuzzer 运行，以及禁用异常构建（CMake GCC/MSVC 与 xmake）。
+
+### 异常模式
+
+异常默认启用。CMake 用 `-DBASE64_AVX2_ENABLE_EXCEPTIONS=OFF` 关闭，xmake 用 `--exceptions=n` 关闭。异常模式属于 ABI 约定的一部分：库、所有使用方，以及每个包含公共头文件的 translation unit 必须保持一致；混用模式属于未定义行为。两个构建系统都会把对应的编译选项和 `BASE64_AVX2_NO_EXCEPTIONS` 定义传递给使用方，头文件也会在检测到编译器设置不一致时用 `#error` 直接报错。
+
+禁用异常后，`encode`、`encode_into`、`decode` 和 `decode_into` 在遇到任何错误时（非法选项、输入格式错误或输出 buffer 过小）会直接调用 `std::abort()`，不再抛异常；`validate()` 仍可正常使用，且不会抛异常。此时不再构建依赖异常的完整测试套件，改为运行一个精简的 smoke test 和头文件异常模式检查。
+
+手动编译时，库和所有使用方都要一致地传入 `-fno-exceptions -DBASE64_AVX2_NO_EXCEPTIONS=1`（GCC/Clang），或 `/EHs-c- /D_HAS_EXCEPTIONS=0 /DBASE64_AVX2_NO_EXCEPTIONS=1`（MSVC）。默认启用异常时，使用方也必须启用异常；如果库是按禁用异常构建的，头文件才会接受禁用异常的编译设置。
+
+```bash
+cmake -S . -B build-noexcept -DCMAKE_BUILD_TYPE=Release -DBASE64_AVX2_ENABLE_EXCEPTIONS=OFF
+xmake f -m release --exceptions=n -y
+```
+
+### Fuzz 测试
+
+构建 fuzzer 需要支持 libFuzzer 的 Clang，同时关闭测试并保持异常启用。差分 harness 会把 `validate`、`encode`、`decode`、`decode_into` 的结果与独立参考实现对比，包括错误码和出错位置；CI 每次推送会运行 20 秒。
+
+```bash
+cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DBASE64_AVX2_BUILD_TESTS=OFF -DBASE64_AVX2_BUILD_FUZZERS=ON
+cmake --build build-fuzz --target base64_avx2_fuzz_decode
+./build-fuzz/base64_avx2_fuzz_decode -max_total_time=60
+```
 
 ### 性能
 
