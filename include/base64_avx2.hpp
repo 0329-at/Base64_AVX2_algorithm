@@ -116,6 +116,7 @@ private:
 BASE64_AVX2_API std::string encode(std::string_view input, EncodeOptions options = {});
 
 /// Encode into a caller-provided buffer. Returns the number of characters written.
+/// The output buffer must not alias the input.
 /// Throws Error(InvalidAlphabet) for an unknown alphabet, or Error(OutputTooSmall)
 /// if output.size() < encoded_size(input.size(), options.padded).
 BASE64_AVX2_API std::size_t encode_into(std::span<char> output, std::string_view input,
@@ -162,6 +163,5 @@ BASE64_AVX2_API bool validate(std::string_view input, DecodeOptions options = {}
     const std::size_t extra = rem == 2 ? 1 : rem == 3 ? 2 : 0;
     return base > max - extra ? max : base + extra;
 }
-
 
 } // namespace base64_avx2

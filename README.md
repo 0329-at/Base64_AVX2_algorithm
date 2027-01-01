@@ -5,12 +5,11 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A strict, high-performance Base64 codec for C++20 on x86-64 AVX2. AVX2 is required at compile time and guaranteed by the application at runtime; there is no runtime CPU detection or scalar fallback.
+A strict, high-performance Base64 codec for C++20 on x86-64 AVX2, with exception and no-exception build modes.
 
 ## Requirements
 
-- x86-64 CPU with AVX2 and YMM state enabled by the OS or VM; the application guarantees this at runtime (there is no runtime CPU detection or scalar fallback). CMake and xmake detect compiler support and pass the AVX2 flag to the library target; manual builds must supply the flag themselves.
-- C++20 compiler: GCC, Clang, AppleClang, MSVC and MinGW are supported by both CMake and xmake; both build systems verify AVX2 compiler support at configure time.
+- C++20 compiler: GCC, Clang, AppleClang, MSVC, or MinGW.
 - CMake 3.20+ or xmake.
 
 ## Quick start
@@ -28,7 +27,7 @@ add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE base64_avx2::base64_avx2)
 ```
 
-For a vendored checkout, use `add_subdirectory(third_party/base64-avx2)` instead. The target carries the include path and C++20 requirement, and applies AVX2 flags only to the library target. Tests are off by default when consumed as a subproject.
+For a vendored checkout use `add_subdirectory(third_party/base64-avx2)`; tests are off by default in that case.
 
 ### Installed package
 
@@ -43,11 +42,11 @@ find_package(base64_avx2 2.0 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE base64_avx2::base64_avx2)
 ```
 
-Point CMake at the prefix with `-DCMAKE_PREFIX_PATH=/desired/prefix`. On Windows with Visual Studio, add `--config Release` to the build and install commands and configure consumers with `-A x64`. Use `-DBUILD_SHARED_LIBS=ON` for a shared library.
+Pass `-DCMAKE_PREFIX_PATH=/desired/prefix`; with Visual Studio add `--config Release` to build/install and `-A x64` when configuring consumers. Use `-DBUILD_SHARED_LIBS=ON` for a shared library.
 
 ### Manual and xmake
 
-Compile the library sources with AVX2; application sources need no AVX2 flags. Manual builds are responsible for passing the AVX2 flag and running on an AVX2-capable CPU:
+Only the library sources need AVX2; application sources do not.
 
 ```bash
 c++ -std=c++20 -O2 -mavx2 -I include -c src/codec.cpp src/avx2.cpp
@@ -55,18 +54,16 @@ ar rcs libbase64_avx2.a codec.o avx2.o
 c++ -std=c++20 -O2 -I include app.cpp libbase64_avx2.a -o app
 ```
 
-With xmake (GCC, Clang, AppleClang, MSVC and MinGW):
-
 ```bash
 xmake f -m release -y
 xmake build
 ```
 
-On Windows, xmake uses MSVC in a Visual Studio environment or MinGW in an MSYS2 environment; add `--toolchain=mingw --sdk=<msys2-root>/ucrt64` if MinGW auto-detection fails.
+On Windows, xmake uses MSVC in a Visual Studio environment or MinGW in an MSYS2 environment; add `--toolchain=mingw --sdk=<msys2-root>/ucrt64` if MinGW is not detected automatically.
 
-## Usage by scenario
+## Usage
 
-Full runnable examples: [`examples/use-cases`](examples/use-cases), [`examples/cmake-consumer`](examples/cmake-consumer), and [`examples/fetchcontent-consumer`](examples/fetchcontent-consumer).
+Runnable examples: [`examples/use-cases`](examples/use-cases), [`examples/cmake-consumer`](examples/cmake-consumer), and [`examples/fetchcontent-consumer`](examples/fetchcontent-consumer).
 
 ### JWT-style tokens (base64url, unpadded)
 
@@ -88,30 +85,7 @@ std::optional<std::string> decode_segment(std::string_view segment) {
 
 `DecodePadding::Omitted` rejects `=`, and `canonical = true` rejects non-zero trailing bits.
 
-### HTTP Basic authentication
-
-```cpp
-std::string basic_auth(std::string_view user, std::string_view password) {
-    std::string credentials;
-    credentials.reserve(user.size() + 1 + password.size());
-    credentials.append(user);
-    credentials.push_back(':');
-    credentials.append(password);
-    return "Basic " + base64_avx2::encode(credentials);
-}
-
-std::optional<std::string> parse_basic_auth(std::string_view header) {
-    constexpr std::string_view kPrefix = "Basic ";
-    if (!header.starts_with(kPrefix)) return std::nullopt;
-    const std::string_view encoded = header.substr(kPrefix.size());
-    if (!base64_avx2::validate(encoded)) return std::nullopt;
-    return base64_avx2::decode(encoded);
-}
-```
-
-The default decoder uses the Standard alphabet, requires padding, and checks canonical trailing bits.
-
-### Binary payloads with caller-owned buffers
+### Binary data with caller-owned buffers
 
 ```cpp
 const std::string_view bytes(reinterpret_cast<const char*>(frame.data()), frame.size());
@@ -126,7 +100,7 @@ const std::size_t decoded_len = base64_avx2::decode_into(
 decoded.resize(decoded_len);
 ```
 
-`encode_into` and `decode_into` avoid per-call allocation and write only the bytes they return. Input and output must not overlap; a destination that is too small throws `OutputTooSmall` before writing.
+`encode_into` and `decode_into` avoid per-call allocation and write only the bytes they return. Input and output buffers must not overlap; `encode_into` rejects a too-small destination before writing.
 
 ### Validation and error handling
 
@@ -169,11 +143,9 @@ constexpr std::size_t encoded_size(std::size_t input_size, bool padded = true) n
 constexpr std::size_t decoded_size_max(std::size_t input_size) noexcept;
 ```
 
-- `Required` accepts padded input only; `Optional` accepts padded and unpadded input; `Omitted` rejects any `=`.
-- Alphabets are never auto-detected; whitespace and non-alphabet characters are rejected.
-- `canonical = true` rejects non-zero trailing bits; set it to `false` to accept them.
-- Unknown enum values are rejected defensively: an invalid `Alphabet` yields `ErrorCode::InvalidAlphabet` with `index() == npos` (or `false` from `validate()`), even for empty input; an invalid `DecodePadding` is reported as `InvalidLength` at `input.size()` for non-empty input and ignored for empty input.
-- `encoded_size` is exact; `decoded_size_max` is a safe upper bound. Both saturate to `std::numeric_limits<std::size_t>::max()` if the mathematical result would overflow. `decoded_size_max` never exceeds `input_size`, so it cannot overflow; a saturated `encoded_size` must not be used as an allocation size.
+- `DecodePadding` controls `=` handling: `Required` accepts padded input only, `Optional` accepts both padded and unpadded input, and `Omitted` accepts unpadded input only. With `canonical = true`, unused bits at the end must be zero.
+- Alphabets are never auto-detected; whitespace and any character outside the alphabet are rejected.
+- `encoded_size` and `decoded_size_max` report output sizes. `encode_into` and `decode_into` write directly into caller-provided buffers, which must not overlap the input; `encode_into` rejects a too-small buffer before writing.
 
 ## Build and test
 
@@ -183,15 +155,13 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-CTest runs the self-contained test suite, the AVX2 compile gate, and an exception-mode gate that checks the public header rejects mismatched compiler flags. CI covers GCC and Clang on Linux, AppleClang on macOS x86-64, MSVC on Windows, and xmake with GCC, AppleClang and MSVC; it also verifies shared-library builds and installed consumers on Linux, macOS and Windows, ASan + UBSan tests, a 20-second libFuzzer run, and no-exception builds (CMake GCC/MSVC and xmake).
+CTest runs the self-contained test suite, covering differential tests, guard pages, SIMD positions, padding/canonical combinations, precomputed vectors, size queries, and static contracts. Two compile gates verify that building without AVX2 fails and that mixed exception modes are rejected. CI also exercises shared-library builds and installed consumers, ASan + UBSan, libFuzzer, and no-exception builds.
 
 ### Exception modes
 
-Exceptions are enabled by default. Disable them with `-DBASE64_AVX2_ENABLE_EXCEPTIONS=OFF` (CMake) or `--exceptions=n` (xmake). The mode is part of the ABI contract: the library, every consumer, and every translation unit including the public header must agree. Mixing modes is undefined behavior. Both build systems publish the matching compile flag and `BASE64_AVX2_NO_EXCEPTIONS` definition to consumers, and the header rejects mismatched compiler settings with `#error`.
+Exceptions are enabled by default. Disable them with `-DBASE64_AVX2_ENABLE_EXCEPTIONS=OFF` (CMake) or `--exceptions=n` (xmake). The mode is part of the ABI contract: the library, every consumer, and every translation unit including the public header must use the same mode; **mixing modes is undefined behavior**. The build systems propagate the matching compiler flag and `BASE64_AVX2_NO_EXCEPTIONS` definition to consumers, and the header rejects mismatched settings with `#error`.
 
-With exceptions disabled, `encode`, `encode_into`, `decode`, and `decode_into` call `std::abort()` on any error (invalid options, malformed input, or an output buffer that is too small) instead of throwing. `validate()` remains non-throwing and available. The full exception-based test suite is replaced by a small smoke test plus the header exception-mode gate.
-
-For manual builds, pass `-fno-exceptions -DBASE64_AVX2_NO_EXCEPTIONS=1` (GCC/Clang) or `/EHs-c- /D_HAS_EXCEPTIONS=0 /DBASE64_AVX2_NO_EXCEPTIONS=1` (MSVC) consistently to the library and every consumer. With exceptions enabled (the default), consumers must compile with exceptions enabled; the header rejects disabled exceptions unless the library was built in no-exception mode.
+With exceptions disabled, `encode`, `encode_into`, `decode`, and `decode_into` call `std::abort()` on any error instead of throwing; `validate()` stays `noexcept` and available. The full test suite is replaced by a smoke test and the header mode gate. For manual builds, pass `-fno-exceptions -DBASE64_AVX2_NO_EXCEPTIONS=1` (GCC/Clang) or `/EHs-c- /D_HAS_EXCEPTIONS=0 /DBASE64_AVX2_NO_EXCEPTIONS=1` (MSVC) consistently to the library and every consumer.
 
 ```bash
 cmake -S . -B build-noexcept -DCMAKE_BUILD_TYPE=Release -DBASE64_AVX2_ENABLE_EXCEPTIONS=OFF
@@ -200,7 +170,7 @@ xmake f -m release --exceptions=n -y
 
 ### Fuzzing
 
-Building the fuzzer requires Clang with libFuzzer support, tests disabled, and exceptions enabled. The differential harness checks `validate`, `encode`, `decode`, and `decode_into` against the independent reference implementation, including error codes and positions; CI runs it for 20 seconds on every push.
+Requires Clang with libFuzzer support, tests disabled, and exceptions enabled. The fuzz harness compares `validate`, `encode`, `decode`, and `decode_into` with the independent reference implementation, including error codes and error positions. CI runs it for 20 seconds on every push.
 
 ```bash
 cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
@@ -209,19 +179,17 @@ cmake --build build-fuzz --target base64_avx2_fuzz_decode
 ./build-fuzz/base64_avx2_fuzz_decode -max_total_time=60
 ```
 
-### Performance
+## Performance
 
-Reference throughput via [Compiler Explorer](https://godbolt.org/) (Xeon Platinum 8488C, GCC 16.2, `-O3 -DNDEBUG -mavx2 -std=c++20`, Standard alphabet, best-of-30 across six shared-executor runs), buffer API in MiB/s:
+Reference throughput on Compiler Explorer (Xeon Platinum 8488C, Linux GCC 16.2, `-O3 -DNDEBUG -std=c++20 -mavx2`, Standard alphabet, Google Benchmark, median of 3 repetitions), in MiB/s. Encode throughput is measured in input bytes per second; decode throughput in decoded output bytes per second. Compiler Explorer hosts have heterogeneous hardware, and short-input performance is also sensitive to compiler code generation and call overhead; benchmark your own toolchain and workload locally.
 
-| Input | `encode_into` | `decode_into` |
+| Input | encode | decode |
 |---|---:|---:|
-| 64 B | 5233 | 3161 |
-| 1 KiB | 16274 | 12653 |
-| 64 KiB | 17723 | 15769 |
-| 1 MiB | 14827 | 13716 |
-| 8 MiB | 9791 | 12207 |
-
-Compiler Explorer is a shared, heterogeneous execution service; these numbers are indicative only.
+| 64 B | 7503.2 | 4622.3 |
+| 1 KiB | 19820.7 | 15578.2 |
+| 64 KiB | 22345.4 | 17228.3 |
+| 1 MiB | 16633.3 | 15361.8 |
+| 8 MiB | 12352.9 | 12743.9 |
 
 ## License
 

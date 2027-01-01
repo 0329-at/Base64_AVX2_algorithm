@@ -38,7 +38,7 @@ struct DecodePlan {
 };
 
 [[nodiscard]] inline constexpr DecodePlan make_decode_plan(std::string_view input,
-                                                 DecodePadding padding) noexcept {
+                                                              DecodePadding padding) noexcept {
     DecodePlan plan{};
     const std::size_t n = input.size();
     if (n == 0) return plan;
@@ -141,10 +141,10 @@ inline constexpr char kUrlEncodeTable[] =
 // output offset is therefore pos / 4 * 3.
 template <bool Write>
 [[nodiscard]] inline constexpr DecodeResult decode_tail([[maybe_unused]] char* output,
-                                               std::size_t pos,
-                                               std::string_view input,
-                                               const DecodePlan& plan,
-                                               const DecodeOptions& options) noexcept {
+                                                         std::size_t pos,
+                                                         std::string_view input,
+                                                         const DecodePlan& plan,
+                                                         const DecodeOptions& options) noexcept {
     const std::int8_t* const table = decode_table(options.alphabet);
     std::size_t out_pos = (pos / 4) * 3;
     const std::size_t data_len = plan.data_len;
@@ -232,8 +232,8 @@ template <bool Write>
 // Encode the suffix starting at `pos`, which is a multiple of 3. Writes at
 // output offset pos / 3 * 4 and returns the total number of characters written.
 [[nodiscard]] inline constexpr std::size_t encode_tail(char* output, std::string_view input,
-                                              std::size_t pos, bool padded,
-                                              Alphabet alphabet) noexcept {
+                                                           std::size_t pos, bool padded,
+                                                           Alphabet alphabet) noexcept {
     const char* const table = encode_table(alphabet);
     const std::size_t n = input.size();
     std::size_t out_pos = (pos / 3) * 4;
@@ -285,7 +285,17 @@ DecodeResult decode_avx2(char* output, std::size_t capacity, std::string_view in
 DecodeResult decode_avx2_with_plan(char* output, std::size_t capacity, std::string_view input,
                                    const DecodeOptions& options, const DecodePlan& plan) noexcept;
 DecodeResult validate_avx2(std::string_view input, const DecodeOptions& options) noexcept;
+// Inputs shorter than kSmallEncodeLimit use the scalar path below 12 bytes and
+// one low-lane 12-byte SIMD block above. On Windows x64, the public wrappers
+// dispatch short inputs directly to encode_avx2_small() to avoid the
+// callee-saved XMM6-XMM15 prologue of encode_avx2(). encode_avx2() itself
+// still handles every length through its internal size dispatcher.
+inline constexpr std::size_t kSmallEncodeLimit = 24;
 std::size_t encode_avx2(std::span<char> output, std::string_view input,
                         const EncodeOptions& options) noexcept;
+#if defined(_WIN32)
+std::size_t encode_avx2_small(std::span<char> output, std::string_view input,
+                              const EncodeOptions& options) noexcept;
+#endif
 
 } // namespace base64_avx2::detail

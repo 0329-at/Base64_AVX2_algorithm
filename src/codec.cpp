@@ -93,8 +93,21 @@ namespace {
 #endif
 
 void check_alphabet(Alphabet alphabet) {
-    if (alphabet == Alphabet::Standard || alphabet == Alphabet::UrlSafe) return;
-    report_invalid_alphabet();
+    if (!detail::is_valid_alphabet(alphabet)) report_invalid_alphabet();
+}
+
+// On Windows x64 the vector encoder saves XMM6-XMM15 in its prologue, so short
+// inputs are routed to the small-input kernel before entering it. SysV x64
+// treats all XMM registers as caller-saved, so the single-function encoder
+// handles every length without a separate dispatch here.
+inline std::size_t encode_dispatch(std::span<char> output, std::string_view input,
+                                   EncodeOptions options) noexcept {
+#if defined(_WIN32)
+    if (input.size() < detail::kSmallEncodeLimit) {
+        return detail::encode_avx2_small(output, input, options);
+    }
+#endif
+    return detail::encode_avx2(output, input, options);
 }
 
 } // namespace
@@ -109,7 +122,7 @@ std::string encode(std::string_view input, EncodeOptions options) {
     const std::size_t size = encoded_size(input.size(), options.padded);
     std::string output(size, '\0');
     if (size == 0) return output;
-    detail::encode_avx2(std::span<char>(output.data(), output.size()), input, options);
+    encode_dispatch(std::span<char>(output.data(), output.size()), input, options);
     return output;
 }
 
@@ -119,7 +132,7 @@ std::size_t encode_into(std::span<char> output, std::string_view input,
     const std::size_t required = encoded_size(input.size(), options.padded);
     if (output.size() < required) report_output_too_small(required, output.size());
     if (required == 0) return 0;
-    return detail::encode_avx2(output, input, options);
+    return encode_dispatch(output, input, options);
 }
 
 std::string decode(std::string_view input, DecodeOptions options) {

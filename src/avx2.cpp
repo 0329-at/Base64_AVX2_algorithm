@@ -116,7 +116,6 @@ template <typename T>
     return encode_translate(encode_reshuffle_prepared(prepared), lut);
 }
 
-
 [[nodiscard]] inline __m256i encode_first_block(const unsigned char* src,
                                                 __m256i lut) noexcept {
     __m256i input = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src));
@@ -132,20 +131,14 @@ template <typename T>
     return encode_translate(encode_reshuffle(input), lut);
 }
 
+// Large-input encoder. Precondition: input.size() >= kSmallEncodeLimit;
+// encode_selected() enforces it before calling this function.
 template <Alphabet A>
-[[nodiscard]] std::size_t encode_avx2_impl(std::span<char> output, std::string_view input,
-                                           const EncodeOptions& options) noexcept {
+std::size_t encode_large_impl(std::span<char> output, std::string_view input,
+                              const EncodeOptions& options) noexcept {
     const std::size_t n = input.size();
     const auto* const src = reinterpret_cast<const unsigned char*>(input.data());
     char* const dst = output.data();
-    if (n < 24) {
-        if (n < 12) return encode_tail(dst, input, 0, options.padded, A);
-        const __m256i lut = load_table(A == Alphabet::Standard ? kStdTranslate : kUrlTranslate);
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst),
-                         _mm256_castsi256_si128(encode_twelve_block(src, lut)));
-        return encode_tail(dst, input, 12, options.padded, A);
-    }
-
     const __m256i lut = load_table(A == Alphabet::Standard ? kStdTranslate : kUrlTranslate);
     std::size_t pos = 0;
     std::size_t out_pos = 0;
@@ -164,14 +157,18 @@ template <Alphabet A>
     // Each shifted block loads 32 bytes at (block_start - 4) and consumes 24.
     // The last of four loads ends at pos + 99, hence the pos + 100 condition.
     while (pos + 100 <= n) {
-        const __m256i a = encode_shifted_block(src + pos - 4, lut);
-        const __m256i b = encode_shifted_block(src + pos + 20, lut);
-        const __m256i c = encode_shifted_block(src + pos + 44, lut);
-        const __m256i d = encode_shifted_block(src + pos + 68, lut);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + out_pos), a);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + out_pos + 32), b);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + out_pos + 64), c);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + out_pos + 96), d);
+        const __m256i in_a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + pos - 4));
+        const __m256i in_b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + pos + 20));
+        const __m256i in_c = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + pos + 44));
+        const __m256i in_d = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + pos + 68));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + out_pos),
+                            encode_translate(encode_reshuffle(in_a), lut));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + out_pos + 32),
+                            encode_translate(encode_reshuffle(in_b), lut));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + out_pos + 64),
+                            encode_translate(encode_reshuffle(in_c), lut));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + out_pos + 96),
+                            encode_translate(encode_reshuffle(in_d), lut));
         pos += 96;
         out_pos += 128;
     }
@@ -200,6 +197,32 @@ template <Alphabet A>
     return encode_tail(dst, input, pos, options.padded, A);
 }
 
+// Short-input encoder: scalar below 12 bytes, otherwise one 12-byte low-lane
+// SIMD block followed by the scalar tail. The Windows public wrappers call this
+// path directly to avoid the callee-saved XMM6-XMM15 prologue of encode_avx2.
+template <Alphabet A>
+std::size_t encode_small_impl(char* dst, std::string_view input,
+                              const EncodeOptions& options) noexcept {
+    if (input.size() < 12) return encode_tail(dst, input, 0, options.padded, A);
+    const auto* const src = reinterpret_cast<const unsigned char*>(input.data());
+    const __m256i lut = load_table(A == Alphabet::Standard ? kStdTranslate : kUrlTranslate);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst),
+                     _mm256_castsi256_si128(encode_twelve_block(src, lut)));
+    return encode_tail(dst, input, 12, options.padded, A);
+}
+
+// Single size dispatcher for every platform. On Windows x64 the public wrappers
+// bypass encode_avx2 for short inputs; direct internal callers still stay safe
+// because the length check lives here as well.
+template <Alphabet A>
+std::size_t encode_selected(std::span<char> output, std::string_view input,
+                            const EncodeOptions& options) noexcept {
+    if (input.size() < kSmallEncodeLimit) {
+        return encode_small_impl<A>(output.data(), input, options);
+    }
+    return encode_large_impl<A>(output, input, options);
+}
+
 // ---------------------------------------------------------------------------
 // AVX2 decoder
 // ---------------------------------------------------------------------------
@@ -226,11 +249,10 @@ template <Alphabet A>
     return values;
 }
 
-template <Alphabet A>
 [[nodiscard]] inline __m256i hash_decode_values(const unsigned char* src,
-                                               __m256i delta_asso, __m256i check_asso,
-                                               __m256i delta_values, __m256i check_values,
-                                               int& error) noexcept {
+                                                __m256i delta_asso, __m256i check_asso,
+                                                __m256i delta_values, __m256i check_values,
+                                                int& error) noexcept {
     const __m256i in = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src));
     return hash_decode_register(in, delta_asso, check_asso, delta_values, check_values, error);
 }
@@ -334,10 +356,14 @@ template <Alphabet A, bool Write>
                 int e1 = 0;
                 int e2 = 0;
                 int e3 = 0;
-                const __m256i v0 = hash_decode_values<A>(src + pos, delta_asso, check_asso, delta_values, check_values, e0);
-                const __m256i v1 = hash_decode_values<A>(src + pos + 32, delta_asso, check_asso, delta_values, check_values, e1);
-                const __m256i v2 = hash_decode_values<A>(src + pos + 64, delta_asso, check_asso, delta_values, check_values, e2);
-                const __m256i v3 = hash_decode_values<A>(src + pos + 96, delta_asso, check_asso, delta_values, check_values, e3);
+                const __m256i v0 = hash_decode_values(src + pos, delta_asso, check_asso,
+                                                      delta_values, check_values, e0);
+                const __m256i v1 = hash_decode_values(src + pos + 32, delta_asso, check_asso,
+                                                      delta_values, check_values, e1);
+                const __m256i v2 = hash_decode_values(src + pos + 64, delta_asso, check_asso,
+                                                      delta_values, check_values, e2);
+                const __m256i v3 = hash_decode_values(src + pos + 96, delta_asso, check_asso,
+                                                      delta_values, check_values, e3);
                 if ((e0 | e1 | e2 | e3) != 0) break;
                 if constexpr (Write) {
                     const std::size_t out_pos = (pos / 4) * 3;
@@ -360,8 +386,10 @@ template <Alphabet A, bool Write>
             while (pos + 64 <= data_len) {
                 int e0 = 0;
                 int e1 = 0;
-                const __m256i v0 = hash_decode_values<A>(src + pos, delta_asso, check_asso, delta_values, check_values, e0);
-                const __m256i v1 = hash_decode_values<A>(src + pos + 32, delta_asso, check_asso, delta_values, check_values, e1);
+                const __m256i v0 = hash_decode_values(src + pos, delta_asso, check_asso,
+                                                      delta_values, check_values, e0);
+                const __m256i v1 = hash_decode_values(src + pos + 32, delta_asso, check_asso,
+                                                      delta_values, check_values, e1);
                 if ((e0 | e1) != 0) break;
                 if constexpr (Write) {
                     const __m256i p0 = decode_pack(v0);
@@ -379,7 +407,8 @@ template <Alphabet A, bool Write>
 
             while (pos + 32 <= data_len) {
                 int e = 0;
-                const __m256i v = hash_decode_values<A>(src + pos, delta_asso, check_asso, delta_values, check_values, e);
+                const __m256i v = hash_decode_values(src + pos, delta_asso, check_asso,
+                                                     delta_values, check_values, e);
                 if (e != 0) break;
                 if constexpr (Write) {
                     const __m256i p = decode_pack(v);
@@ -436,15 +465,28 @@ template <Alphabet A, bool Write>
 std::size_t encode_avx2(std::span<char> output, std::string_view input,
                         const EncodeOptions& options) noexcept {
     if (options.alphabet == Alphabet::Standard) {
-        return encode_avx2_impl<Alphabet::Standard>(output, input, options);
+        return encode_selected<Alphabet::Standard>(output, input, options);
     }
     if (options.alphabet == Alphabet::UrlSafe) {
-        return encode_avx2_impl<Alphabet::UrlSafe>(output, input, options);
+        return encode_selected<Alphabet::UrlSafe>(output, input, options);
     }
     // The public API rejects unknown alphabets; never silently treat one as
     // UrlSafe if an internal caller passes an invalid enumerator.
     std::abort();
 }
+
+#if defined(_WIN32)
+std::size_t encode_avx2_small(std::span<char> output, std::string_view input,
+                              const EncodeOptions& options) noexcept {
+    if (options.alphabet == Alphabet::Standard) {
+        return encode_small_impl<Alphabet::Standard>(output.data(), input, options);
+    }
+    if (options.alphabet == Alphabet::UrlSafe) {
+        return encode_small_impl<Alphabet::UrlSafe>(output.data(), input, options);
+    }
+    std::abort();
+}
+#endif
 
 template <bool Write>
 [[nodiscard]] DecodeResult decode_avx2_dispatch(char* output, std::size_t capacity,
